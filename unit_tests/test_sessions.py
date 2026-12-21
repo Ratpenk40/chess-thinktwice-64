@@ -1,0 +1,324 @@
+import io
+import sqlite3
+import unittest
+from unittest.mock import patch
+
+import chess.pgn
+from PySide6.QtWidgets import QApplication, QCheckBox, QComboBox, QLabel, QMessageBox, QPushButton
+
+from ctt64.__main__ import Home
+from ctt64.decision import load, position
+from ctt64.sessions import draw, eligible, index_game, phase, position_key, start_session
+from ctt64.sync import initialize
+from ctt64.training import Training
+
+
+class SessionTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.app = QApplication.instance() or QApplication(["test", "-platform", "offscreen"])
+
+    def setUp(self):
+        self.db = sqlite3.connect(":memory:")
+        self.addCleanup(self.db.close)
+        initialize(self.db)
+        for move in ("a3", "b3", "c3", "d3", "e3", "f3", "g3", "h3"):
+            self.add_game("alice", f"1. {move} e5 2. d4 1-0")
+        self.home = Home(self.db, ":memory:")
+        self.addCleanup(self.home.close)
+        self.home.skip.setValue(1)
+        self.home.show()
+
+    def add_game(self, player, pgn):
+        game = chess.pgn.read_game(io.StringIO(pgn))
+        self.assertFalse(game.errors)
+        with self.db:
+            game_id = self.db.execute("""
+                INSERT INTO games(player,game_key,end_time,time_control,opening,opponent,black,plies,pgn)
+                VALUES (?,?,100000,'600','A00','Bob',0,?,?)
+            """, (player, pgn, game.end().ply(), pgn)).lastrowid
+            index_game(self.db, game_id, game, False)
+        return game_id
+
+    def test_cancel_preserves_answers_drafts_and_screening(self):
+        home = self.home
+        home.size_input.setValue(3)
+        home.feedback.setCurrentIndex(1)
+        home.train.click()
+        first, second, third = home.training.attempts
+        home.training.cards[0].move.setText("e4")
+        home.training.persist("submitted")
+        home.training.cards[0].reason.setText("unfinished idea")
+        home.training.close()
+        self.db.execute("INSERT INTO screened VALUES ('test',1,2,10,'Other')")
+        self.assertTrue(home.cancel.isVisible())
+        with patch.object(QMessageBox, "question", return_value=QMessageBox.No):
+            home.cancel.click()
+        self.assertEqual(home.draft, second)
+        with patch.object(QMessageBox, "question", return_value=QMessageBox.Yes):
+            home.cancel.click()
+        self.assertEqual(load(self.db, first)[2], "submitted")
+        self.assertEqual(load(self.db, second)[0][0]["reason"], "unfinished idea")
+        self.assertEqual(load(self.db, third)[2], "cancelled")
+        self.assertEqual(self.db.execute("SELECT count(*) FROM screened").fetchone()[0], 1)
+        self.assertIn("Cancelled", home.history.currentText())
+        home.latest.click()
+        home.training.go_to(1)
+        self.assertTrue(home.training.cards[0].reason.isReadOnly())
+        home.training.close()
+        self.assertEqual(home.train.text(), "Train")
+        home.train.click()
+        self.assertGreater(home.training.attempt, third)
+        home.training.close()
+
+    def test_setup_counts_and_durations(self):
+        home = self.home
+        self.assertEqual((home.size_input.value(), home.mode.currentText(), home.seconds), (6, "Shared", 7200))
+        home.size_input.setValue(0)
+        self.assertFalse(home.train.isEnabled())
+        home.size_input.setValue(4)
+        home.duration[0].setValue(0)
+        self.assertFalse(home.train.isEnabled())
+        home.duration[1].setValue(30)
+        self.assertEqual(home.size_input.value(), 4)
+        home.train.click()
+        self.assertEqual(len(home.training.attempts), 4)
+        self.assertIn("Shared 30:00", home.training.clock.text())
+        home.training.close()
+        with self.assertRaises(ValueError):
+            draw(home.games, -1)
+        with self.assertRaises(ValueError):
+            start_session(self.db, [(1, 2)], "Shared", -1, False)
+
+    def test_single_untimed_and_reproducible_draw(self):
+        home = self.home
+        home.skip.setValue(0)
+        selected = draw(home.games, 6, seed=12)
+        self.assertEqual(selected, draw(home.games, 6, seed=12))
+        self.assertEqual(len({game for game, ply in selected}), 6)
+        self.assertLessEqual(sum(ply == 0 for game, ply in selected), 1)
+        home.size_input.setValue(1)
+        home.mode.setCurrentText("Untimed")
+        home.train.click()
+        self.assertIn("Untimed", home.training.clock.text())
+        self.assertEqual(len(home.training.attempts), 1)
+        self.assertEqual(self.db.execute("SELECT seconds FROM sessions").fetchone(), (0,))
+        home.training.close()
+
+    @patch("ctt64.training.time.monotonic")
+    def test_per_position_overtime_review_and_resume(self, now):
+        home = self.home
+        home.mode.setCurrentText("Per position")
+        self.assertEqual(home.seconds, 1200)
+        home.duration[1].setValue(1)
+        home.duration[2].setValue(30)
+        home.size_input.setValue(8)
+        self.assertEqual(home.seconds, 90)
+        now.return_value = 10
+        home.train.click()
+        first = home.training
+        now.return_value = 254
+        first.timer.timeout.emit()
+        self.assertIn("+02:34", first.clock.text())
+        first.cards[0].move.insert("e4")
+        self.assertTrue(first.persist("submitted"))
+        self.assertFalse(first.persist("submitted"))
+        self.assertEqual(load(self.db, first.attempt)[1:], (244, "submitted"))
+        now.return_value = 800
+        replay = next(box for box in first.findChildren(QComboBox) if box.itemText(0) == "Starting position")
+        replay.setCurrentIndex(3)
+        self.assertIn("+02:34", first.clock.text())
+        self.assertIn("Black to move", first.clock.text())
+        next(button for button in first.findChildren(QPushButton)
+             if button.text() == "Next position").click()
+        second = home.training
+        self.assertEqual(second.index, 1)
+        self.assertIn("01:30", second.clock.text())
+        now.return_value = 812
+        second.cards[0].reason.setText("draft")
+        second.close()
+        home.close()
+        now.return_value = 2000
+        reopened = Home(self.db, ":memory:")
+        self.addCleanup(reopened.close)
+        self.assertEqual((reopened.size_input.value(), reopened.seconds), (8, 90))
+        reopened.train.click()
+        self.assertIn("01:18", reopened.training.clock.text())
+        self.assertEqual(reopened.training.cards[0].reason.text(), "draft")
+        reopened.training.close()
+
+    @patch("ctt64.training.time.monotonic")
+    def test_delayed_shared_and_no_feedback_leak(self, now):
+        now.return_value = 0
+        home = self.home
+        home.size_input.setValue(2)
+        home.duration[0].setValue(0)
+        home.duration[2].setValue(10)
+        home.feedback.setCurrentIndex(1)
+        home.train.click()
+        first = home.training
+        first.cards[0].move.setText("e4")
+        now.return_value = 164
+        self.assertTrue(first.persist("submitted"))
+        self.assertFalse(first.persist("submitted"))
+        second = home.training
+        self.assertEqual(second.index, 1)
+        self.assertIn("+02:34", second.clock.text())
+        self.assertFalse(second.findChildren(QCheckBox))
+        self.assertFalse(any("Played" in label.text() for label in second.findChildren(QLabel)))
+        with self.assertRaisesRegex(ValueError, "unlocks"):
+            Training(self.db, first.attempt)
+        second.close()
+        self.assertFalse(home.latest.isEnabled())
+        now.return_value = 900
+        home.train.click()
+        self.assertIn("+02:34", home.training.clock.text())
+        home.training.persist("skipped")
+        self.assertTrue(any("Played 2. d4" in label.text()
+                            for label in home.training.findChildren(QLabel)))
+        home.training.go_to(0)
+        self.assertEqual(home.training.cards[0].move.text(), "e4")
+        self.assertTrue(home.training.cards[0].move.isReadOnly())
+        replay = next(box for box in home.training.findChildren(QComboBox)
+                      if box.itemText(0) == "Starting position")
+        replay.setCurrentIndex(3)
+        self.assertEqual(home.training.displayed.ply(), 3)
+        home.training.close()
+
+    @patch("ctt64.training.time.monotonic")
+    def test_exam_revisit_resume_and_finish(self, now):
+        home = self.home
+        home.feedback.setCurrentIndex(2)
+        now.return_value = 0
+        home.train.click()
+        first = home.training
+        self.assertEqual(first.picker.count(), 6)
+        first.cards[0].move.setText("e4")
+        now.return_value = 10
+        next(b for b in first.findChildren(QPushButton) if b.text() == "Next").click()
+        second = home.training
+        second.cards[0].reason.setText("unfinished")
+        now.return_value = 30
+        next(b for b in second.findChildren(QPushButton) if b.text() == "Previous").click()
+        self.assertIn("119:30", home.training.clock.text())
+        self.assertEqual(home.training.cards[0].move.text(), "e4")
+        home.training.cards[0].move.setText("d4")
+        now.return_value = 35
+        home.training.picker.activated.emit(5)
+        self.assertEqual(home.training.index, 5)
+        home.training.close()
+        now.return_value = 100
+        home.train.click()
+        self.assertEqual(home.training.index, 5)
+        self.assertIn("119:25", home.training.clock.text())
+        self.assertFalse(home.training.findChildren(QCheckBox))
+        home.training.finish_exam()
+        self.assertIn("Position 2", home.training.message.text())
+        home.training.go_to(1)
+        home.training.cards[0].move.setText("e4")
+        with patch.object(QMessageBox, "question", return_value=QMessageBox.No):
+            home.training.finish_exam()
+        self.assertTrue(home.training.timer.isActive())
+        self.assertTrue(all(load(self.db, a)[2] == "draft" for a in first.attempts))
+        with patch.object(QMessageBox, "question", return_value=QMessageBox.Yes):
+            home.training.finish_exam()
+        self.assertEqual([load(self.db, a)[2] for a in first.attempts],
+                         ["submitted"] * 2 + ["skipped"] * 4)
+        self.assertTrue(home.training.cards[0].move.isReadOnly())
+        home.training.go_to(0)
+        self.assertEqual(home.training.cards[0].move.text(), "d4")
+        self.assertEqual(home.training.elapsed, 15)
+        self.assertFalse(home.training.timer.isActive())
+        home.training.close()
+
+    @patch("ctt64.training.time.monotonic")
+    def test_exam_per_position_and_conflicting_submission(self, now):
+        home = self.home
+        home.feedback.setCurrentIndex(2)
+        home.mode.setCurrentText("Per position")
+        now.return_value = 0
+        home.train.click()
+        now.return_value = 10
+        home.training.go_to(5)
+        self.assertIn("20:00", home.training.clock.text())
+        now.return_value = 40
+        home.training.go_to(0)
+        self.assertIn("19:50", home.training.clock.text())
+        last = home.training.attempts[-1]
+
+        def change_during_confirmation(*args):
+            with self.db:
+                self.db.execute("UPDATE attempts SET status='cancelled' WHERE id=?", (last,))
+            return QMessageBox.Yes
+
+        with patch.object(QMessageBox, "question", side_effect=change_during_confirmation):
+            home.training.finish_exam()
+        self.assertIn("another window", home.training.message.text())
+        self.assertEqual(load(self.db, last)[2], "cancelled")
+        self.assertTrue(all(load(self.db, a)[2] == "draft" for a in home.training.attempts[:-1]))
+        home.training.close()
+
+    def test_transposition_flags_and_shorter_session(self):
+        a = "1. Nf3 Nf6 2. g3 g6 3. Bg2 1-0"
+        b = "1. g3 g6 2. Nf3 Nf6 3. Bg2 1-0"
+        self.add_game("alice", a)
+        self.add_game("alice", b)
+        self.add_game("eve", b)
+        home = self.home
+        home.skip.setValue(2)
+        self.assertEqual(len(home.games), 2)
+        self.assertEqual(len(draw(home.games, 2)), 1)
+        home.mode.setCurrentText("Untimed")
+        with patch.object(QMessageBox, "question", return_value=QMessageBox.No):
+            home.train.click()
+        self.assertEqual(self.db.execute("SELECT count(*) FROM sessions").fetchone()[0], 0)
+        with patch.object(QMessageBox, "question", return_value=QMessageBox.Yes):
+            home.train.click()
+        self.assertEqual(len(home.training.attempts), 1)
+        self.assertEqual(home.training.mode, "Untimed")
+        home.training.persist("skipped")
+        for box in home.training.findChildren(QCheckBox):
+            box.click()
+        home.training.close()
+        self.assertFalse(home.games)
+        home.review.setChecked(True)
+        self.assertFalse(home.games)
+        self.assertTrue(eligible(self.db, "eve", 0, 200000, "", 2))
+        home.latest.click()
+        for box in home.training.findChildren(QCheckBox):
+            self.assertTrue(box.isChecked())
+            if box.text() == "Exclude":
+                box.click()
+        home.training.close()
+        self.assertEqual(len(home.games), 2)
+        self.assertFalse(eligible(self.db, "eve", 0, 200000, "", 2, review=True))
+
+    def test_phases_and_keys(self):
+        board = chess.Board()
+        board.fullmove_number = 15
+        self.assertEqual(phase(board), "Opening")
+        board.fullmove_number = 16
+        self.assertEqual(phase(board), "Middlegame")
+        board = chess.Board("r3k2r/8/8/8/8/8/8/R3K2R w KQkq - 0 1")
+        self.assertEqual(phase(board), "Endgame")
+        key = position_key(board)
+        board.castling_rights = 0
+        self.assertNotEqual(position_key(board), key)
+        self.home.phases[0].setChecked(False)
+        self.assertFalse(self.home.games)
+        self.home.phases[0].setChecked(True)
+        self.assertEqual(len(self.home.games), 8)
+
+    def test_previous_database_upgrade(self):
+        self.db.execute("DROP TABLE attempts")
+        self.db.execute("DROP TABLE positions")
+        self.db.execute("""CREATE TABLE attempts(id INTEGER PRIMARY KEY, game_id, ply,
+                        candidates, elapsed, status)""")
+        self.db.execute("""INSERT INTO attempts VALUES(7, 1, 2, '[{"reason":"saved"}]', 23, 'submitted')""")
+        self.db.commit()
+        initialize(self.db)
+        initialize(self.db)
+        self.assertEqual(load(self.db, 7), ([{"reason": "saved"}], 23, "submitted"))
+        self.assertEqual(position(self.db, 7).ply(), 2)
+        self.assertEqual(len(eligible(self.db, "alice", 0, 200000, "", 1)), 8)
+        self.assertEqual(self.db.execute("SELECT * FROM sessions").fetchone()[:5], (7, 1, "Untimed", 0, 0))

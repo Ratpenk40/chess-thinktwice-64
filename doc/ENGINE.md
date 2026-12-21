@@ -4,7 +4,7 @@
 
 Use a locally selected Stockfish executable through python-chess UCI. Sync can finish without it. Offer screening after import, show progress and let the user cancel and resume. Prioritize games matching active filters. Avoid screening every position in years of history before the first session.
 
-Proposed adjustable defaults are screening depth 10, correction depth 18, one thread, 128 MiB hash and five correction lines. Bound settings by engine capabilities. Screening needs only two ranked moves and the played move's score when missing. If correction requests fewer than five lines, respect it and mark unavailable rankings in METRICS.md.
+Adjustable defaults are screening depth 10, decision depth 14, continuation depth 11, one thread, 128 MiB hash and five correction lines. Use decision depth for all searches at the starting position and continuation depth at subsequent positions, including forced moves at each depth. Bound settings by engine capabilities. Screening needs only two ranked moves and the played move's score when missing. If correction requests fewer than five lines, respect it and mark unavailable rankings in METRICS.md.
 
 Replay the main line. Take only positions immediately before a move actually played by the selected player. Save game and ply references. Preserve move history for repetition and the halfmove clock for draw rules. Cache completed searches by game, ply, engine version, options, depth, line count and any forced root move. Reuse work across sessions. Keep screening and correction results distinct. Checkpoint between searches.
 

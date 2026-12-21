@@ -1,0 +1,1 @@
+"""Chess ThinkTwice 64."""

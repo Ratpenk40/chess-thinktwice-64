@@ -2,7 +2,7 @@
 
 Use Chess ThinkTwice 64 as the window title and CTT64 as the short name.
 
-A Windows desktop app using Python, PySide6, python-chess, local Stockfish, SQLite and Matplotlib. No server. The player calculates without moving pieces, records a decision and then compares it with the game and engine.
+A Windows desktop app using Python, PySide6, python-chess, local Stockfish, SQLite and Matplotlib. No server. The player calculates, records a decision and then compares it with the game and engine.
 
 ## 1. Choose a player
 
@@ -26,7 +26,7 @@ Before each session let the user set the number of positions (any positive integ
 
 ## 3. Think and submit
 
-Show a static SVG board oriented with the player at the bottom, side to move, position count and clock. Offer 0–3 preceding full moves, default 2, ending immediately before the decision. Hide the continuation, engine, category, game result and player identities until correction. No dragging, arrows suggesting solutions or live board previews.
+Show an SVG board oriented with the player at the bottom, side to move, position count and clock. Offer 0–3 preceding full moves, default 2, ending immediately before the decision. Hide the continuation, engine, category, game result and player identities until correction. Keep the board static unless the player chooses Record for a reply row. Allow dragging or clicking two squares to record legal moves in SAN without suggesting solutions. Done returns to the decision position.
 
 Enter a candidate in standard algebraic notation (SAN), a reason and one or more independent continuations beginning with the opponent's reply. Each line has its own comment. Support a separate candidate with its own lines using the same flat form. Mark one candidate as the final decision. A move alone is acceptable. No nested editor.
 
@@ -41,6 +41,7 @@ Save drafts locally. Submit freezes the answer and elapsed time, then advances a
 - Shared defaults to 120 minutes total. Carry unused time and overtime across positions.
 - All budgets are configurable. At zero continue counting upward as +MM:SS. Never auto-submit or block editing at timeout. Use a monotonic clock. Exclude loading, correction and time while closed. Persist accumulated time for resume.
 - Choose correction after each submission or after the session. In delayed mode lock all feedback until the session finishes. Save the answer even when Stockfish is unavailable and allow analysis retry.
+- Exam mode allows revisiting and editing every position until one confirmed submission. Resume the last visited position, retain thinking time across visits, and count blank positions as skips on confirmation. Keep feedback hidden until the exam ends.
 
 ## 5. Review
 
