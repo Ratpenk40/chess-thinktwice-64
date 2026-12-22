@@ -16,7 +16,7 @@ from PySide6.QtWidgets import (
 )
 
 from ctt64.analysis.engine import EngineTask, options, screening
-from ctt64.analysis.metrics import time_text
+from ctt64.analysis.metrics import session_time_text
 from ctt64.analysis.review import history
 from ctt64.analysis.screen import DEFAULT_BOUNDS, Screen, comparison_running, filter_pool, preparation_order
 from ctt64.analysis.statistics import statistics_rows, summarize
@@ -637,9 +637,7 @@ class Home(QWidget):
                 self.sessions.addItem(label, (draft, count, mode, seconds, delayed))
             else:
                 state = "Cancelled" if cancelled else "Complete"
-                duration = time_text(total) if total is not None else "Unknown"
-                if missing:
-                    duration += f" ({missing} missing)"
+                duration = session_time_text(total, missing)
                 info = f"{answered} answered   ·   {skipped} skipped   ·   Time {duration}"
                 self.past_sessions.append((f"{label} · {state}", first, info))
         if self.find_session.text():

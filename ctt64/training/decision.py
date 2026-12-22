@@ -138,11 +138,12 @@ def save(db, attempt: int, candidates: list, elapsed: float, status: str, *, pap
 def submit_exam(db: sqlite3.Connection, attempts: list[int], confirm) -> bool:
     updates = []
     skipped = missing = 0
-    total_seconds = 0
+    total_seconds = None
     for number, attempt in enumerate(attempts, 1):
         raw, seconds = db.execute(
             "SELECT candidates, thinking_seconds FROM timed_attempts WHERE id=?", (attempt,)).fetchone()
-        total_seconds += seconds or 0
+        if seconds is not None:
+            total_seconds = (total_seconds or 0) + seconds
         try:
             cards = json.loads(raw)
             if all(blank(card) for card in cards):

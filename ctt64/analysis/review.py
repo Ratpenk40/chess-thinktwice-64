@@ -19,8 +19,9 @@ from ctt64.training.decision import load
 from ctt64.ui.appearance import COMBO_STYLE, FullScreenSwitch, board_svg
 from .correction import Branches, LinkedLines, Overview, ScrollablePage, scrolled_notes
 from .engine import comparison_preview, saved_comparison
-from .metrics import decision_metrics, numeric, score_text, summary_from_metrics, time_text
+from .metrics import decision_metrics, numeric, score_text, session_time_text, summary_from_metrics, time_text
 from .screen import run_engine
+from .statistics import engine_label, report_metrics
 
 
 def plot_values(mode, points, best):
@@ -68,14 +69,15 @@ def history(parent, db, attempt):
     grid = table(["#", "Final", "Played", "Loss (cp)", "Change (cp)", "Time", "Over (+)",
                   "Strong first reply", "Analysis"])
     decisions = []
-    elapsed = 0
+    elapsed = None
     skipped = pending = cancelled = missing_times = 0
     for number, (text, status, seconds, data, profile, ply, pgn) in enumerate(db.execute("""
         SELECT candidates, status, thinking_seconds, data, profile, ply, pgn FROM timed_attempts AS attempts
         JOIN games ON games.id=game_id
         LEFT JOIN reports ON attempt=attempts.id AND complete=1 WHERE session_id=? ORDER BY attempts.id
     """, (session,)), 1):
-        elapsed += seconds or 0
+        if seconds is not None:
+            elapsed = (elapsed or 0) + seconds
         duration = time_text(seconds) if seconds is not None else "—"
         if seconds is None and status == "submitted":
             missing_times += 1
@@ -95,28 +97,24 @@ def history(parent, db, attempt):
             skipped += 1
         elif status == "submitted":
             final = next(item["move"] for item in json.loads(text) if item["final"])
-            if data:
-                report = json.loads(data)
-                metrics = decision_metrics(report)
-                decisions.append((report["legal"], metrics))
+            metrics, legal = report_metrics(data)
+            if metrics is not None:
+                decisions.append((legal, metrics))
                 if metrics["anticipated"] is not None:
                     strong = "Yes" if metrics["anticipated"] else "No"
                 if metrics["loss"] is not None:
                     cost = metrics["loss"]
                 if metrics["change"] is not None:
                     change = f"{metrics['change']:+}"
-                config = json.loads(profile)
-                analysis = f"{config['version']} · {depth_label(config)} · {config['lines']} lines"
+                analysis = engine_label(profile)
             else:
                 pending += 1
                 analysis = "Pending"
         add_row(grid, [number, final, played, cost, change, duration, delta, strong, analysis])
     grid.resizeColumnsToContents()
     duration = time_text(budget) if budget else ""
-    total = time_text(elapsed)
-    if missing_times:
-        total += f" (missing times for {missing_times} answers)"
-    elif budget and not cancelled:
+    total = session_time_text(elapsed, missing_times)
+    if budget and elapsed is not None and not missing_times and not cancelled:
         total += " (" + time_text(elapsed - budget * (count if mode == "Per position" else 1), True) + ")"
     feedback = ("Immediate feedback", "Delayed feedback", "Exam")[delayed]
     if paper:

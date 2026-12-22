@@ -342,6 +342,27 @@ class SearchTests(unittest.TestCase):
             window.close()
             worker.assert_not_called()
 
+    def test_session_summary_keeps_valid_scores_and_marks_unusable_reports_pending(self):
+        report = dict(best=40, game_score=0, ranking=["d2d4"], legal=20,
+                      choices=[dict(move="e2e4", score=5, lines=[], final=True)])
+        for data, loss, analysis, counts in [
+            (json.dumps(report), "35", "Unavailable", "0 pending   ·   1 analysed"),
+            (json.dumps(dict(report, choices=[])), "—", "Pending", "1 pending   ·   0 analysed"),
+            ("broken", "—", "Pending", "1 pending   ·   0 analysed"),
+        ]:
+            with self.subTest(data=data):
+                self.db.execute("INSERT OR REPLACE INTO reports(attempt,profile,data) VALUES(?,?,?)",
+                                (self.attempt, "old engine", data))
+
+                def check(dialog):
+                    grid = dialog.findChild(QTableWidget)
+                    self.assertEqual(grid.item(0, 3).text(), loss)
+                    self.assertEqual(grid.item(0, 8).text(), analysis)
+                    self.assertIn(counts, " ".join(label.text() for label in dialog.findChildren(QLabel)))
+
+                with patch.object(QDialog, "exec", check):
+                    history(None, self.db, self.attempt)
+
     def test_interrupted_correction_paths_history_and_reopen(self):
         job = self.task(True)
         original = self.engine.analyse

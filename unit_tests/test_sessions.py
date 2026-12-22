@@ -13,6 +13,7 @@ from PySide6.QtWidgets import (
     QApplication, QCheckBox, QComboBox, QDialog, QLabel, QMessageBox, QPushButton, QTableWidget,
 )
 
+from ctt64.analysis.review import history
 from ctt64.ui.home import Home
 from ctt64.training.decision import load, position
 from ctt64.library.sessions import draw, eligible, index_game, phase, position_key, start_session
@@ -284,6 +285,46 @@ class SessionTests(unittest.TestCase):
         document = QPdfDocument()
         document.load(pdf)
         self.assertEqual(document.pageCount(), 3)
+
+    def check_incomplete_paper_exam(self, expected):
+        home = self.home
+        with patch.object(QMessageBox, "question", return_value=QMessageBox.Yes) as confirm:
+            home.training.finish_exam()
+        self.assertIn(f"Paper time entered: {expected}", confirm.call_args.args[2])
+        self.assertIn(f"Total entered  {expected}", home.training.exam_times.text())
+        self.assertIn("Shared Unknown", home.training.clock.text())
+        home.training.close()
+        self.assertIn(f"Time {expected}", home.history_info.text())
+
+        def check(dialog):
+            labels = [item.text() for item in dialog.findChildren(QLabel)]
+            self.assertTrue(any(label.endswith(f"Total {expected}") for label in labels), labels)
+
+        with patch.object(QDialog, "exec", check):
+            history(None, self.db, home.history.currentData())
+
+    def test_partial_paper_times_keep_known_seconds_and_count_only_missing_answers(self):
+        home = self.home
+        home.size_input.setValue(3)
+        home.train.click()
+        home.training.timing.activated.emit(1)
+        home.training.cards[0].move.setText("e4")
+        home.training.go_to(1)
+        home.training.cards[0].move.setText("d4")
+        with patch.object(QMessageBox, "question", return_value=QMessageBox.No) as confirm:
+            home.training.finish_exam()
+        self.assertIn("Paper time entered: Unknown (2 missing)", confirm.call_args.args[2])
+
+        home.training.paper_seconds.setValue(35)
+        self.check_incomplete_paper_exam("00:35 (1 missing)")
+
+    def test_paper_exam_without_entered_times_stays_unknown_through_review(self):
+        home = self.home
+        home.size_input.setValue(2)
+        home.train.click()
+        home.training.timing.activated.emit(1)
+        home.training.cards[0].move.setText("e4")
+        self.check_incomplete_paper_exam("Unknown (1 missing)")
 
     @patch("ctt64.training.window.time.monotonic")
     def test_paper_exam_keeps_handwritten_times_separate_from_typing(self, now):

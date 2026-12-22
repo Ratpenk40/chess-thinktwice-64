@@ -16,7 +16,7 @@ from PySide6.QtWidgets import (
 )
 
 from ctt64.analysis.engine import EngineTask, options
-from ctt64.analysis.metrics import time_text
+from ctt64.analysis.metrics import session_time_text, time_text
 from ctt64.analysis.review import compare, game_flag
 from ctt64.library.sessions import clock_text, encounter_text, position_key
 from ctt64.library.sync import player_preferences, save_preferences
@@ -51,7 +51,7 @@ class Training(QWidget):
             FROM games JOIN attempts ON games.id=attempts.game_id JOIN sessions ON sessions.id=session_id
             WHERE attempts.id=?
         """, (attempt,)).fetchone()
-        rows = db.execute("SELECT id, coalesce(thinking_seconds, 0), status, candidates, first_seen_utc "
+        rows = db.execute("SELECT id, thinking_seconds, status, candidates, first_seen_utc "
                           "FROM timed_attempts WHERE session_id=? ORDER BY id",
                           (session,)).fetchall()
         self.attempts = [row[0] for row in rows]
@@ -61,9 +61,10 @@ class Training(QWidget):
         self.strict = settings.get("strict", False)
         self.exam = self.delayed == 2
         self.quick = status == "draft" and len(rows) == 1 and self.mode == "Untimed" and not self.delayed
-        self.prior = sum(row[1] for row in rows[:self.index])
+        self.missing_times = sum(row[2] == "submitted" and row[1] is None for row in rows)
+        self.prior = sum(row[1] or 0 for row in rows[:self.index])
         if self.exam:
-            self.prior += sum(row[1] for row in rows[self.index + 1:])
+            self.prior += sum(row[1] or 0 for row in rows[self.index + 1:])
         self.other_drafts = any(row[0] != attempt and row[2] == "draft" for row in rows)
         if self.delayed and status != "draft" and self.other_drafts:
             raise ValueError("Review unlocks after the session.")
@@ -299,7 +300,7 @@ class Training(QWidget):
                         button.clicked.connect(lambda _, i=index: self.go_to(i))
                         navigator.addWidget(button)
                         self.positions.append(button)
-                    visited = index == self.index or row[4] is not None or row[1] > 0
+                    visited = index == self.index or row[4] is not None or (row[1] or 0) > 0
                     self.mark_position(index, json.loads(row[3]), row[1] if visited else None)
                 right.insertLayout(2, navigator)
                 self.picker.setCurrentIndex(self.index)
@@ -598,18 +599,21 @@ class Training(QWidget):
 
     def update_clock(self, seconds):
         clock = clock_text(self.mode, self.seconds, self.prior, seconds or 0)
-        if self.exam and self.mode != "Untimed" and not clock.startswith("+"):
+        if self.missing_times:
+            clock = "Unknown"
+        elif self.exam and self.mode != "Untimed" and not clock.startswith("+"):
             clock += " left"
         self.clock.setText(f"{self.side} to move<br><span style='font-size:18px'>{self.mode} {clock}</span>")
         if self.exam:
-            total = time_text(self.prior + (seconds or 0))
+            total = self.prior + (seconds or 0)
             if self.paper:
-                self.exam_times.setText(f"Total entered  {total}")
+                entered = session_time_text(total or None, self.missing_times)
+                self.exam_times.setText(f"Total entered  {entered}")
                 self.clock.setText(self.clock.text() + "<br>Paper time   " +
                                    (time_text(seconds) if seconds else "—"))
             else:
                 current = time_text(seconds) if seconds is not None else "—"
-                self.exam_times.setText(f"Total spent  {total}     ·     This position  {current}")
+                self.exam_times.setText(f"Total spent  {time_text(total)}     ·     This position  {current}")
 
     def update_paper_time(self):
         seconds = self.thinking_time()
@@ -713,9 +717,7 @@ class Training(QWidget):
         def confirm(submitted, skipped, total_seconds, missing):
             timing = ""
             if self.paper:
-                timing = f"\nPaper time entered: {time_text(total_seconds)}."
-                if missing:
-                    timing += f" Answers without a time: {missing}."
+                timing = f"\nPaper time entered: {session_time_text(total_seconds, missing)}."
             return QMessageBox.question(
                 self, "Finish exam", f"Submit {submitted} answers and skip {skipped} "
                 f"blank positions?{timing}\nThis will lock the whole exam.",

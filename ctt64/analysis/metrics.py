@@ -104,3 +104,8 @@ def time_text(seconds, signed=False):
     sign = ("+" if seconds >= 0 else "−") if signed else ""
     minutes, seconds = divmod(int(abs(seconds)), 60)
     return f"{sign}{minutes:02}:{seconds:02}"
+
+
+def session_time_text(total_seconds, missing: int) -> str:
+    duration = time_text(total_seconds) if total_seconds is not None else "Unknown"
+    return f"{duration} ({missing} missing)" if missing else duration
