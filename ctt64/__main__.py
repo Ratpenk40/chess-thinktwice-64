@@ -3,6 +3,7 @@ import sys
 from pathlib import Path
 
 from PySide6.QtCore import QStandardPaths
+from PySide6.QtGui import QFont
 from PySide6.QtWidgets import QApplication, QMessageBox
 
 from .library.sync import initialize
@@ -12,6 +13,7 @@ from .ui.home import Home
 if __name__ == "__main__":
     app = QApplication(sys.argv)
     app.setStyle("Fusion")
+    app.setFont(QFont("Segoe UI", 10))
     app.setApplicationName("ctt64")
     folder = Path(QStandardPaths.writableLocation(QStandardPaths.AppLocalDataLocation))
     try:

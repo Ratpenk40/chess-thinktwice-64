@@ -4,14 +4,14 @@ The player should be able to start thinking about chess before learning how to c
 
 ## Navigation and appearance
 
-Keep the active player visible in the sidebar. Offer Home, New session, History, Statistics and Settings outside training. A player can choose a saved collection or enter a Chess.com name. Update drafts, history, progress and preferences together. Keep local PGN and demo collections distinct from online accounts.
+Keep the active player visible in the sidebar. Offer Home, New session, History, Statistics and Settings outside training. Clearing the Player field opens the saved collections. Offer **+ New player** in that list and below the field. Save the Chess.com username locally when the player clicks **Add player**. Return to Home and let the player choose Sync. Update drafts, history, progress and preferences together. Keep local PGN and demo collections distinct from online accounts.
 
 Use a dark charcoal surface and a warm board, or light surfaces and a cool board. Keep the transparent CTT64 logo on the sidebar. Use muted cyan and violet accents for selection and focus. Provide a light/dark switch. Pair color with labels, visible focus, selection marks and keyboard access. Hide the sidebar during calculation. There is no separate focus mode.
 
 ## First visit and Home
 
-1. Lead with “Would you play the same move again?” Offer username and Sync, Paste PGN and Try a sample position.
-2. After import, show game count, a direct way to start Quick practice and any background progress. Explain an empty pool in terms of the active filters. Offer explicit actions to include early moves, train without screening or change filters.
+1. Lead with “Would you play the same move again?” Offer username and Sync, Paste PGN and Try a sample position. Preview the sample board in the current theme.
+2. After the first Chess.com download, show “Finding interesting positions…” with Stockfish progress. Enable Quick practice as soon as a matching decision is available at a batch boundary or pause. Keep the reason for the choice hidden. Offer Stockfish setup when needed. If nothing matches, guide the player to prepare more positions, adjust filters or explicitly choose Unrestricted random.
 3. On return, emphasize resuming the last draft. Show the session, progress and clock, plus access to other drafts. Provide New session, recent reviews and a small progress summary.
 4. Expose Stockfish setup and advanced limits in Settings. Explain what is being prepared and let players pause, resume or request more. A missing engine must leave unrestricted practice available.
 
@@ -21,7 +21,9 @@ Show Quick practice and Exam with their effective position count, clock and feed
 
 ## Training
 
-Keep the board and answer editor side by side when space permits. Show the side to move, position index, clock, preceding moves and matchup. Mark answered and blank positions in the exam navigator. Offer Save and exit, print and paper timing where applicable. Confirm submission with the answered and skipped counts.
+In an exam, show the clock, total time spent and time on the current position together. Show cumulative time below each position number or alongside it in the dropdown. Revisiting a position adds to its time. A dash means unvisited or missing. In paper mode, show the total of entered times and keep the live clock paused.
+
+Keep the board and answer editor side by side when space permits. Show the side to move, position index, clock, preceding moves and matchup. Mark answered and blank positions in the exam navigator. Use numbered buttons for up to six exam positions and a dropdown for longer exams. Offer Save and exit, print and paper timing where applicable. Confirm submission with the answered and skipped counts.
 
 - **Input.** Allow SAN entry and automatic board recording. The first board move creates the candidate and later moves extend its line. Show the active line, Undo and Done. Turning recording off restores the starting board without removing text.
 - **View.** Show as branches switches the same answer between written lines and a tree. Preserve ranks, comments, reasons, incomplete text and the active line. Keep invalid text editable in the written view. Draw only legal prefixes. Switching views never submits, changes rank or resets time.

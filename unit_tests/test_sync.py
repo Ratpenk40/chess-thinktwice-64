@@ -209,7 +209,6 @@ class SyncTests(unittest.TestCase):
         self.addCleanup(db.close)
         initialize(db)
         home = Home(db, path)
-        home.weights = home.bounds = None
         home.feedback.setCurrentIndex(0)
         home.show()
         self.addCleanup(home.close)
@@ -222,6 +221,9 @@ class SyncTests(unittest.TestCase):
         home.sync_button.click()
         self.assertTrue(home.worker.wait(5000))
         app.processEvents()
+        self.assertFalse(home.quick.isEnabled())
+        home.navigation.button(home.NEW_SESSION).click()
+        home.unrestricted()
         self.assertTrue(home.train.isEnabled())
         home.train.click()
         window = home.training

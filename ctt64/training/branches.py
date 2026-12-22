@@ -1,7 +1,9 @@
 """Render the legal parts of an answer. The written fields own all draft text."""
 
+from PySide6.QtGui import QIcon, QPixmap
 from PySide6.QtWidgets import QTreeWidgetItem
 
+from ctt64.ui.appearance import board_svg
 from .decision import play
 
 
@@ -41,16 +43,19 @@ def branch_destination(after, path, lines):
 
 
 def draw_branches(tree, root, cards, active, position):
+    def label(board, move):
+        dots = "." if board.turn else "..."
+        return f"{board.fullmove_number}{dots}  {board.san(move)}"
+
     tree.clear()
     selected = None
     for rank, card in enumerate(cards, 1):
         moves = legal_moves(root, [card.move.text().strip()])
-        label = root.san(moves[0]) if moves else "Edit move"
-        parent = QTreeWidgetItem(tree, [f"{rank}   {label}", card.reason.text()])
+        move_text = label(root, moves[0]) if moves else "Edit move"
+        title = "Final decision" if card.final.isChecked() else "Alternative"
+        parent = QTreeWidgetItem(tree, [move_text, f"{rank} · {title}"])
+        parent.setToolTip(1, card.reason.text())
         parent.card, parent.path, parent.row = card, moves, 0
-        font = parent.font(0)
-        font.setBold(True)
-        parent.setFont(0, font)
         nodes = {moves: parent}
         if moves:
             after = root.copy()
@@ -63,7 +68,7 @@ def draw_branches(tree, root, cards, active, position):
                     prefix = path
                     path += (move,)
                     if path not in nodes:
-                        node = QTreeWidgetItem(nodes[prefix], [board.san(move), ""])
+                        node = QTreeWidgetItem(nodes[prefix], [label(board, move), ""])
                         node.card, node.path, node.row = card, path, row
                         nodes[path] = node
                     board.push(move)
@@ -76,8 +81,12 @@ def draw_branches(tree, root, cards, active, position):
         if card is active:
             current = tuple(position.move_stack[root.ply():])
             selected = nodes.get(current, parent)
+            if current and current in nodes and not card.strict and not selected.childCount():
+                preview = QPixmap()
+                preview.loadFromData(board_svg(position, root.turn, lastmove=current[-1]))
+                selected.setIcon(0, QIcon(preview))
             for node in nodes.values():
                 node.setExpanded(True)
+    tree.layout_cards()
     if selected:
         tree.setCurrentItem(selected)
-        tree.scrollToItem(selected)

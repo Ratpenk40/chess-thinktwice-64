@@ -4,13 +4,15 @@ import sqlite3
 import time
 
 import chess.pgn
+import chess.svg
 from PySide6.QtCore import Qt, QTimer, Signal
 from PySide6.QtGui import QShortcut
 from PySide6.QtPrintSupport import QPrintPreviewDialog, QPrinter
+from PySide6.QtSvgWidgets import QSvgWidget
 from PySide6.QtWidgets import (
-    QApplication, QBoxLayout, QButtonGroup, QCheckBox, QComboBox, QHBoxLayout,
-    QLabel, QLineEdit, QMessageBox, QPushButton, QScrollArea, QSpinBox,
-    QTreeWidget, QVBoxLayout, QWidget,
+    QApplication, QBoxLayout, QButtonGroup, QCheckBox, QComboBox, QFrame, QHBoxLayout,
+    QLabel, QLineEdit, QMessageBox, QPushButton, QScrollArea, QSizePolicy, QSpinBox,
+    QVBoxLayout, QWidget,
 )
 
 from ctt64.analysis.engine import EngineTask, options
@@ -18,17 +20,16 @@ from ctt64.analysis.metrics import time_text
 from ctt64.analysis.review import compare
 from ctt64.library.sessions import clock_text, encounter_text, position_key
 from ctt64.library.sync import player_preferences, save_preferences
-from ctt64.ui.appearance import board_svg
+from ctt64.ui.appearance import COMBO_STYLE, board_svg
 from ctt64.ui.board import MoveBoard
+from ctt64.ui.branches import BranchTree
 from .branches import branch_destination, draw_branches
-from .candidate import Candidate
+from .candidate import Candidate, add_button
 from .decision import blank, context, game_heading, load, play, position, save, submit_exam, validate
 from .worksheet import draw_exam
 
 
-def position_label(number, answers):
-    state = "Blank" if all(blank(card) for card in answers) else "Answered"
-    return f"Position {number} · {state}"
+EXAM_HINT = "All answers remain editable. Leave a position blank to skip it."
 
 
 class Training(QWidget):
@@ -50,7 +51,7 @@ class Training(QWidget):
             FROM games JOIN attempts ON games.id=attempts.game_id JOIN sessions ON sessions.id=session_id
             WHERE attempts.id=?
         """, (attempt,)).fetchone()
-        rows = db.execute("SELECT id, coalesce(thinking_seconds, 0), status, candidates "
+        rows = db.execute("SELECT id, coalesce(thinking_seconds, 0), status, candidates, first_seen_utc "
                           "FROM timed_attempts WHERE session_id=? ORDER BY id",
                           (session,)).fetchall()
         self.attempts = [row[0] for row in rows]
@@ -67,87 +68,140 @@ class Training(QWidget):
         if self.delayed and status != "draft" and self.other_drafts:
             raise ValueError("Review unlocks after the session.")
         self.setWindowTitle(f"Chess ThinkTwice 64 · Session {session}")
-        self.setStyleSheet("""
-            QGroupBox { border: 1px solid palette(button); border-radius: 8px;
-                        margin-top: 10px; padding-top: 12px; font-weight: bold; }
-            QGroupBox::title { subcontrol-origin: margin; left: 12px; color: palette(link); }
-            QLineEdit, QComboBox { min-height: 29px; padding-left: 4px; }
-            QPushButton { background: palette(button); border-radius: 5px; padding: 7px 8px; }
-            QPushButton:checked, QPushButton#primary { background: palette(highlight);
-                color: palette(highlighted-text); font-weight: bold; }
-            QPushButton:focus { border: 1px solid palette(link); padding: 6px 7px; }
+        self.setStyleSheet(COMBO_STYLE + """
+            QFrame#bar { background: palette(base); border-bottom: 1px solid palette(mid); }
+            QFrame#candidate { background: palette(base); border: 1px solid palette(mid); border-radius: 11px; }
+            QFrame#rule { background: palette(mid); min-height: 1px; max-height: 1px; }
+            QLineEdit, QComboBox { min-height: 34px; padding: 0 8px; border-radius: 6px;
+                border: 1px solid palette(mid); background: palette(window); }
+            QLineEdit#move { min-height: 42px; font-size: 17px; font-weight: 600; }
+            QLineEdit#reason { min-height: 42px; }
+            QLineEdit#note { min-height: 24px; background: transparent; padding: 0; border-color: transparent; }
+            QPushButton { background: palette(base); border: 1px solid palette(mid); border-radius: 6px;
+                padding: 8px 12px; }
+            QPushButton#position, QPushButton#current { padding: 5px 1px; }
+            QPushButton#flat, QPushButton#link, QPushButton#rank { background: transparent;
+                border-color: transparent; padding: 5px 6px; }
+            QPushButton#link { color: palette(highlight); padding: 3px; font-weight: 600; }
+            QPushButton#rank { padding: 2px; font-size: 16px; }
+            QPushButton:hover, QPushButton#link:hover, QPushButton#rank:hover, QPushButton#flat:hover {
+                background: palette(button); }
+            QPushButton#flat:checked, QPushButton#current, QPushButton#primary:enabled { background: palette(highlight);
+                color: palette(highlighted-text); }
+            QPushButton#current, QPushButton#primary:enabled { font-weight: bold; }
+            QPushButton:focus, QComboBox:focus, QLineEdit:focus, QLineEdit#note:focus {
+                border-color: palette(link); }
             QScrollArea { border: none; }
-            QLabel#clock { font-size: 15px; font-weight: bold; }
-            QLabel#heading { color: palette(link); font-weight: bold; }
+            QLabel#candidateTitle, QLabel#brand { font-size: 16px; font-weight: 600; }
+            QLabel#title { font-size: 24px; font-weight: 600; }
+            QLabel#muted { color: palette(placeholder-text); }
+            QLabel#tag { font-size: 11px; font-weight: bold; letter-spacing: 2px; }
+            QLabel#accent, QLabel#tag, QLabel#heading { color: palette(highlight); }
+            QSvgWidget#rook { background: palette(highlight); border-radius: 5px; }
         """)
-        frame = QVBoxLayout(self)
-        frame.setContentsMargins(0, 0, 0, 0)
         viewport = QScrollArea()
         viewport.setWidgetResizable(True)
-        frame.addWidget(viewport)
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(0, 0, 0, 0)
+        outer.addWidget(viewport)
         content = QWidget()
         viewport.setWidget(content)
-        self.panes = QHBoxLayout(content)
-        self.panes.setSpacing(12)
+        frame = QVBoxLayout(content)
+        frame.setContentsMargins(0, 0, 0, 0)
+        frame.setSpacing(0)
+        header = QFrame(objectName="bar")
+        self.bar = QHBoxLayout(header)
+        self.bar.setContentsMargins(18, 8, 18, 8)
+        brand = QHBoxLayout()
+        brand.setSpacing(10)
+        rook = QSvgWidget(objectName="rook")
+        rook.setFixedSize(26, 26)
+        light_ink = self.palette().highlightedText().color().lightness() > 128
+        rook.load(chess.svg.piece(chess.Piece(chess.ROOK, light_ink)).encode())
+        brand.addWidget(rook)
+        brand.addWidget(QLabel("Chess ThinkTwice 64", objectName="brand"))
+        brand.addWidget(QLabel("Sample" if sample else f"Session {session}", objectName="muted"))
+        brand.addStretch()
+        self.bar.addLayout(brand)
+        bar = QHBoxLayout()
+        bar.setSpacing(14)
+        self.bar.addLayout(bar)
+        frame.addWidget(header)
+        self.panes = QHBoxLayout()
+        frame.addLayout(self.panes, 1)
         left = QVBoxLayout()
-        left.setSpacing(6)
+        left.setSpacing(9)
         self.panes.addLayout(left)
         matchup = QLabel(game_heading(db, attempt))
         matchup.setWordWrap(True)
         left.addWidget(matchup)
-        left.addWidget(QLabel(encounter_text(db, self.player, session, self.current)))
-        self.clock = QLabel(objectName="clock")
-        self.clock.setWordWrap(True)
-        left.addWidget(self.clock)
         self.board = MoveBoard(self.current)
         self.board.played.connect(self.record_move)
         self.recording = None
         left.addWidget(self.board, alignment=Qt.AlignHCenter)
-        self.undo = QPushButton("Undo last move")
+        info = QHBoxLayout()
+        left.addLayout(info)
+        info.addWidget(QLabel(encounter_text(db, self.player, session, self.current), objectName="muted"))
+        info.addStretch()
+        self.undo = QPushButton("Undo last move", objectName="flat")
         QShortcut("Alt+Backspace", self.undo, activated=self.undo.click)
         self.undo.setToolTip("Undo the last recorded move (Alt+Backspace)")
         self.undo.clicked.connect(self.undo_move)
         self.undo.hide()
-        left.addWidget(self.undo)
+        info.addWidget(self.undo)
         self.history = QComboBox()
         self.history.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
         for count in range(4):
             self.history.addItem(f"{count}  ·  {context(self.current, count)}")
         self.history.setCurrentIndex(2)
-        left.addWidget(self.history)
         self.review = QVBoxLayout()
         left.addLayout(self.review)
         left.addStretch()
 
-        right = QVBoxLayout()
-        right.setSpacing(10)
+        right = self.answer_layout = QVBoxLayout()
+        right.setSpacing(12)
         self.panes.addLayout(right, 1)
+        title = QHBoxLayout()
+        labels = QVBoxLayout()
+        labels.setSpacing(3)
+        labels.addWidget(QLabel("EXAM" if self.exam else "PRACTICE", objectName="tag"))
+        labels.addWidget(QLabel(f"Position {self.index + 1} of {len(rows)}", objectName="title"))
+        title.addLayout(labels)
+        self.clock = QLabel(alignment=Qt.AlignRight | Qt.AlignVCenter)
+        title.addWidget(self.clock, 1)
+        right.addLayout(title)
+        if self.exam:
+            self.exam_times = QLabel(objectName="muted", wordWrap=True)
+            right.addWidget(self.exam_times)
+        history = QHBoxLayout()
+        self.history_label = QLabel("Game moves", objectName="muted")
+        history.addWidget(self.history_label)
+        history.addWidget(self.history, 1)
+        right.addLayout(history)
         self.heading = QLabel(objectName="heading")
         self.heading.setWordWrap(True)
-        right.addWidget(self.heading)
-        self.branches = QPushButton("Show as branches", checkable=True)
+        self.branches = QPushButton("Show as branches", objectName="flat", checkable=True)
         self.branches.setToolTip("Switch answer view (Ctrl+B)")
         QShortcut("Ctrl+B", self.branches, activated=self.branches.click)
         toolbar = QHBoxLayout()
         toolbar.setSpacing(5)
+        toolbar.addWidget(self.heading, 1)
         toolbar.addWidget(self.branches)
-        toolbar.addStretch()
         right.addLayout(toolbar)
-        self.tree = QTreeWidget()
-        self.tree.setHeaderLabels(["My variations", "Reasons and comments"])
-        self.tree.setColumnWidth(0, 215)
-        self.tree.setIndentation(16)
-        self.tree.setMinimumHeight(180)
-        self.tree.setStyleSheet("QTreeWidget::item { padding: 4px; }")
+        self.tree = BranchTree(starting_position=True)
+        self.tree.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Ignored)
         self.tree.hide()
-        right.addWidget(self.tree)
+        right.addWidget(self.tree, 2)
         self.editor = QScrollArea()
+        self.editor.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Ignored)
         self.editor.setWidgetResizable(True)
-        self.editor.setMinimumSize(320, 164)
+        self.editor.setMinimumSize(294, 164)
         form = QWidget()
         self.editor.setWidget(form)
-        right.addWidget(self.editor)
+        right.addWidget(self.editor, 1)
         self.rows = QVBoxLayout(form)
+        self.rows.setContentsMargins(0, 0, 0, 0)
+        self.rows.setSpacing(10)
         self.rows.addStretch()
         self.selection = QButtonGroup(self)
         self.cards = []
@@ -158,7 +212,8 @@ class Training(QWidget):
         self.tree.itemClicked.connect(self.visit_branch)
         self.tree.itemActivated.connect(self.visit_branch)
 
-        self.message = QLabel()
+        right.addWidget(QFrame(objectName="rule"))
+        self.message = QLabel(objectName="muted")
         self.board.error.connect(self.message.setText)
         self.message.setWordWrap(True)
         right.addWidget(self.message)
@@ -173,35 +228,33 @@ class Training(QWidget):
                 QShortcut("Ctrl+R", self, activated=self.toggle_recording)
             self.branches.setChecked(player_preferences(db, self.player)["branches"])
             if not sample:
-                leave = QPushButton("Save and exit")
+                leave = QPushButton("Save and exit", objectName="flat")
                 leave.clicked.connect(self.close)
                 leave.setToolTip("Save and exit (Ctrl+S)")
                 QShortcut("Ctrl+S", leave, activated=leave.click)
-                toolbar.addWidget(leave)
+                bar.addWidget(leave)
             with db:
                 db.execute("""UPDATE attempts SET first_seen_utc=datetime('now')
                               WHERE id=? AND status='draft' AND first_seen_utc IS NULL""", (attempt,))
                 if self.exam:
                     db.execute("UPDATE sessions SET current_attempt=? WHERE id=?", (attempt, session))
             self.heading.setText("Type moves in SAN or click Record to play a line on the board.")
-            add = QPushButton("Add candidate")
+            add = add_button("Add candidate")
             add.setToolTip("Add candidate (Ctrl+N)")
             QShortcut("Ctrl+N", add, activated=add.click)
             add.clicked.connect(lambda: self.add_candidate({}))
-            toolbar.insertWidget(1, add)
+            self.rows.insertWidget(len(self.cards), add, alignment=Qt.AlignLeft)
             actions = []
             if self.exam:
-                print_button = QPushButton("Print exam…")
+                print_button = QPushButton("Print exam…", objectName="flat")
                 print_button.clicked.connect(self.print_exam)
-                left.addWidget(print_button)
+                bar.insertWidget(0, print_button)
                 self.timing = QComboBox()
                 self.timing.addItems(["Live clock", "Enter times from paper"])
                 self.timing.setCurrentIndex(self.paper)
                 self.timing.activated.connect(self.change_timing)
-                timing = QHBoxLayout()
-                timing.addWidget(QLabel("Exam timing"))
-                timing.addWidget(self.timing)
-                left.addLayout(timing)
+                self.timing.setAccessibleName("Exam timing")
+                bar.insertWidget(0, self.timing)
                 if self.paper:
                     fields = QHBoxLayout()
                     fields.addWidget(QLabel("Time on this position"))
@@ -214,6 +267,8 @@ class Training(QWidget):
                     minutes, seconds = divmod(self.elapsed or 0, 60)
                     self.minutes.setValue(minutes)
                     self.paper_seconds.setValue(seconds)
+                    self.minutes.valueChanged.connect(self.update_paper_time)
+                    self.paper_seconds.valueChanged.connect(self.update_paper_time)
                     fields.addWidget(self.minutes)
                     fields.addWidget(self.paper_seconds)
                     left.addLayout(fields)
@@ -226,26 +281,38 @@ class Training(QWidget):
                 self.actions.addWidget(previous)
                 self.picker = QComboBox()
                 self.picker.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
-                for number, row in enumerate(rows, 1):
-                    self.picker.addItem(position_label(number, json.loads(row[3])))
+                navigator = QHBoxLayout()
+                navigator.setSpacing(6)
+                navigator.addWidget(self.picker)
+                self.picker.setVisible(len(rows) > 6)
+                self.positions = []
+                for index, row in enumerate(rows):
+                    self.picker.addItem("")
+                    if len(rows) <= 6:
+                        button = QPushButton(objectName="current" if index == self.index else "position")
+                        button.clicked.connect(lambda _, i=index: self.go_to(i))
+                        navigator.addWidget(button)
+                        self.positions.append(button)
+                    visited = index == self.index or row[4] is not None or row[1] > 0
+                    self.mark_position(index, json.loads(row[3]), row[1] if visited else None)
+                right.insertLayout(2, navigator)
                 self.picker.setCurrentIndex(self.index)
                 self.picker.activated.connect(self.go_to)
-                self.actions.addWidget(self.picker, 1)
-                following = QPushButton("Next")
+                following = QPushButton("Next", objectName="primary")
                 following.setToolTip("Next position (Alt+Right)")
                 QShortcut("Alt+Right", following, activated=following.click)
                 following.setEnabled(self.index + 1 < len(rows))
                 following.clicked.connect(lambda: self.go_to(self.index + 1))
                 self.actions.addWidget(following)
+                self.actions.addStretch()
                 actions.append(("Finish exam", self.finish_exam))
-                self.message.setText("All answers remain editable. Leave a position blank to skip it.")
+                self.message.setText(EXAM_HINT)
             else:
                 actions.extend([("Skip", lambda: self.persist("skipped")),
                                 ("Submit", lambda: self.persist("submitted"))])
             for label, callback in actions:
                 button = QPushButton(label)
-                if label in ("Submit", "Finish exam"):
-                    button.setObjectName("primary")
+                button.setObjectName("primary" if label == "Submit" else "flat")
                 button.clicked.connect(callback)
                 self.actions.addWidget(button)
             self.started = time.monotonic()
@@ -262,17 +329,22 @@ class Training(QWidget):
         else:
             self.show_summary(status)
         available = self.screen().availableGeometry()
-        self.resize(min(940, available.width()), min(700, available.height() - 60))
+        self.resize(min(1180, available.width()), min(800, available.height() - 60))
 
     def resizeEvent(self, event):
         # Leave room for the clock and editor. Narrow windows scroll vertically.
         narrow = self.width() < 640
+        self.bar.setDirection(QBoxLayout.TopToBottom if self.width() < 700 else QBoxLayout.LeftToRight)
+        margin = 12 if self.width() < 900 else 28
+        self.answer_layout.setSpacing(7 if self.height() < 640 else 12)
+        self.panes.setSpacing(margin)
+        self.panes.setContentsMargins(margin, 16, margin, 16)
         self.panes.setDirection(QBoxLayout.TopToBottom if narrow else QBoxLayout.LeftToRight)
         if narrow:
             side = max(240, min(380, self.width() - 36, self.height() - 180))
         else:
-            target = max(440, self.width() - 500)
-            side = max(240, min(640, target, self.width() - 360, self.height() - (260 if self.exam else 180)))
+            target = max(440, int(self.width() * .51))
+            side = max(240, min(720, target, self.width() - 360, self.height() - (255 if self.paper else 174)))
         self.board.setFixedSize(side, side)
         super().resizeEvent(event)
 
@@ -289,12 +361,24 @@ class Training(QWidget):
         except sqlite3.Error as error:
             self.message.setText(f"Could not save view preference: {error}")
 
+    def mark_position(self, index, answers, seconds):
+        answered = any(not blank(card) for card in answers)
+        label = f"Position {index + 1} · {'Answered' if answered else 'Blank'}"
+        duration = "—" if seconds is None or (self.paper and not seconds) else time_text(seconds)
+        self.picker.setItemText(index, f"{label} · {duration}")
+        if self.positions:
+            button = self.positions[index]
+            button.setText(("●  " if answered else "") + f"{index + 1}\n{duration}")
+            button.setAccessibleName(label)
+            button.setAccessibleDescription(duration)
+            button.setToolTip(self.picker.itemText(index))
+
     def refresh_tree(self):
         if self.recording:
             self.show_recording_target()
         if self.exam and self.timer.isActive():
             answers = [card.answer() for card in self.cards]
-            self.picker.setItemText(self.index, position_label(self.index + 1, answers))
+            self.mark_position(self.index, answers, self.thinking_time())
         for card in self.cards:
             card.setVisible(not self.branches.isChecked() or card is self.active_card)
         if self.branches.isChecked():
@@ -368,9 +452,11 @@ class Training(QWidget):
     def update_ranks(self):
         self.cards[0].final.setChecked(True)
         for index, card in enumerate(self.cards):
-            card.setTitle("1 · Final decision" if not index else f"{index + 1} · Candidate")
-            card.rank_controls.itemAt(1).widget().setEnabled(index > 0)
-            card.rank_controls.itemAt(2).widget().setEnabled(index < len(self.cards) - 1)
+            card.title.setText(f"Candidate {index + 1}")
+            card.decision.setVisible(index == 0)
+            up, down = card.rank_controls
+            up.setEnabled(index > 0)
+            down.setEnabled(index < len(self.cards) - 1)
 
     def toggle_recording(self):
         if not self.timer.isActive() or self.strict:
@@ -414,6 +500,7 @@ class Training(QWidget):
         if self.recording:
             self.recording[2].setText("Record")
             self.recording[1].setReadOnly(False)
+            self.recording[1].setStyleSheet("")
         self.active_card = card
         self.exploring = exploring
         move, line, button = card.move, card.lines[row][0], card.records[row]
@@ -422,6 +509,7 @@ class Training(QWidget):
         move.setReadOnly(not self.ranked)
         line.setReadOnly(not self.ranked)
         button.setText("Done")
+        line.setStyleSheet("border-color: palette(highlight);")
         self.undo.show()
         self.board.show_position(board)
         self.update_recording()
@@ -461,7 +549,7 @@ class Training(QWidget):
 
     def update_recording(self):
         self.undo.setEnabled(bool(self.previous_text))
-        self.message.clear()
+        self.message.setText(EXAM_HINT if self.exam else "")
         self.side = "White" if self.board.position.turn else "Black"
         if self.recording:
             self.show_recording_target()
@@ -470,7 +558,7 @@ class Training(QWidget):
     def show_recording_target(self):
         row = self.active_card.records.index(self.recording[2])
         number = self.cards.index(self.active_card) + 1
-        self.heading.setText(f"Recording · Candidate {number}, line {row + 1} · Done resets the board")
+        self.heading.setText(f"●  Recording · Candidate {number}, line {row + 1}")
 
     def undo_move(self):
         field, text = self.previous_text.pop()
@@ -490,6 +578,7 @@ class Training(QWidget):
         move.setReadOnly(False)
         line.setReadOnly(False)
         button.setText("Record")
+        line.setStyleSheet("")
         self.undo.hide()
         self.heading.setText("Type moves in SAN or click Record to play a line on the board.")
         self.board.show_position(self.current)
@@ -497,11 +586,23 @@ class Training(QWidget):
 
     def update_clock(self, seconds):
         clock = clock_text(self.mode, self.seconds, self.prior, seconds or 0)
-        self.clock.setText(f"Position {self.index + 1} of {len(self.attempts)}   ·   "
-                           f"{self.side} to move   ·   {self.mode} {clock}")
-        if self.paper:
-            self.clock.setText(self.clock.text() + "\nPaper time on this position   " +
-                               (time_text(seconds) if seconds else "—"))
+        if self.exam and self.mode != "Untimed" and not clock.startswith("+"):
+            clock += " left"
+        self.clock.setText(f"{self.side} to move<br><span style='font-size:18px'>{self.mode} {clock}</span>")
+        if self.exam:
+            total = time_text(self.prior + (seconds or 0))
+            if self.paper:
+                self.exam_times.setText(f"Total entered  {total}")
+                self.clock.setText(self.clock.text() + "<br>Paper time   " +
+                                   (time_text(seconds) if seconds else "—"))
+            else:
+                current = time_text(seconds) if seconds is not None else "—"
+                self.exam_times.setText(f"Total spent  {total}     ·     This position  {current}")
+
+    def update_paper_time(self):
+        seconds = self.thinking_time()
+        self.update_clock(seconds)
+        self.mark_position(self.index, [card.answer() for card in self.cards], seconds)
 
     def thinking_time(self):
         if self.paper:
@@ -515,6 +616,8 @@ class Training(QWidget):
         self.update_clock(elapsed)
         try:
             candidates = [card.answer() for card in self.cards]
+            if self.exam:
+                self.mark_position(self.index, candidates, elapsed)
             saved = save(self.db, self.attempt, candidates, elapsed, status, paper=self.paper)
         except (ValueError, sqlite3.Error) as error:
             self.message.setText(f"Could not save: {error}")
@@ -641,6 +744,7 @@ class Training(QWidget):
         if status == "cancelled":
             return
         self.history.hide()
+        self.history_label.hide()
         pgn, settings, game_id = self.db.execute("""
             SELECT pgn, settings, game_id FROM games JOIN attempts ON game_id=games.id
             JOIN sessions ON sessions.id=session_id WHERE attempts.id=?

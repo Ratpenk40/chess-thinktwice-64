@@ -4,7 +4,7 @@ from unittest.mock import patch
 
 from PySide6.QtCore import Qt
 from PySide6.QtTest import QTest
-from PySide6.QtWidgets import QApplication
+from PySide6.QtWidgets import QApplication, QDialog, QLineEdit, QPushButton
 
 from ctt64.library.sessions import start_session
 from ctt64.library.sync import import_pgn, initialize
@@ -134,3 +134,102 @@ class HomePolishTests(unittest.TestCase):
             self.assertIsNone(home.worker)
             self.assertFalse(home.isVisible())
             self.assertEqual(request.call_count, 1)
+
+    def test_add_player_from_sidebar_before_sync_and_reopen(self):
+        home = self.home
+        home.navigation.button(home.HISTORY).click()
+        actions = {b.text(): b for b in home.sidebar.findChildren(QPushButton) if b.isVisible()}
+        self.assertIn("+ New player", actions)
+        actions["+ New player"].click()
+        dialog = home.findChild(QDialog)
+        field = dialog.findChild(QLineEdit)
+        add = next(b for b in dialog.findChildren(QPushButton) if b.text() == "Add player")
+        self.assertFalse(add.isEnabled())
+        field.setText("  Alice  ")
+        add.click()
+        self.assertEqual(home.name, "alice")
+        self.assertEqual(home.pages.currentIndex(), home.HOME)
+        self.assertTrue(home.sync_button.isEnabled())
+        self.assertIsNone(home.worker)
+        home.player.setCurrentText("local pgn")
+        home.close()
+        reopened = Home(self.db, ":memory:")
+        self.addCleanup(reopened.close)
+        self.assertGreaterEqual(reopened.player.findText("alice"), 0)
+        self.assertEqual(reopened.name, "local pgn")
+
+    def test_clearing_player_opens_list_with_a_new_player_action(self):
+        home = self.home
+        self.app.processEvents()
+        editor = home.player.lineEdit()
+        editor.selectAll()
+        QTest.keyClick(editor, Qt.Key_Backspace)
+        self.app.processEvents()
+        popup = home.player.view()
+        self.assertTrue(popup.isVisible())
+        self.assertGreaterEqual(home.player.findText("local pgn"), 0)
+        action = home.player.findText("+ New player")
+        self.assertGreaterEqual(action, 0)
+        popup.setCurrentIndex(popup.model().index(action, 0))
+        QTest.keyClick(popup, Qt.Key_Return)
+        self.app.processEvents()
+        dialog = home.findChild(QDialog)
+        self.assertTrue(dialog.isVisible())
+        dialog.reject()
+        self.assertEqual(home.name, "local pgn")
+        self.assertFalse(home.sync_button.isEnabled())
+
+    def test_board_labels_follow_player_inside_the_playable_edges(self):
+        from xml.etree import ElementTree
+        import chess
+        from ctt64.ui.appearance import board_svg
+        for side, ranks, files in [(chess.WHITE, "87654321", "abcdefgh"),
+                                   (chess.BLACK, "12345678", "hgfedcba")]:
+            svg = ElementTree.fromstring(board_svg(chess.Board(), side))
+            self.assertEqual(float(svg.get("viewBox").split()[-1]), 8 * chess.svg.SQUARE_SIZE)
+            labels = list(svg.iter("{http://www.w3.org/2000/svg}text"))
+            self.assertEqual("".join(n.text for n in labels if n.text.isdigit()), ranks)
+            self.assertEqual("".join(n.text for n in labels if n.text.isalpha()), files)
+
+    def test_first_visit_shows_the_offline_position_before_opening_it(self):
+        from PySide6.QtSvgWidgets import QSvgWidget
+        self.home.player.setCurrentText("")
+        board = self.home.findChild(QSvgWidget, "sampleBoard")
+        self.assertIsNotNone(board)
+        self.assertTrue(board.isVisible())
+        self.assertTrue(board.renderer().isValid())
+        self.home.sample.click()
+        self.addCleanup(self.home.training.close)
+        self.assertEqual(self.home.training.current.fullmove_number, 11)
+        self.home.training.close()
+        self.home.player.setCurrentText("local pgn")
+        self.assertFalse(board.isVisible())
+
+    def test_first_visit_board_follows_the_theme_toggle(self):
+        home = self.home
+        home.player.setCurrentText("")
+        board = home.sample_board
+        self.app.processEvents()
+        # b4 is empty in the sample.
+        image = board.grab().toImage()
+        point = (image.width() * 3 // 16, image.height() * 9 // 16)
+        dark = image.pixelColor(*point)
+        home.dark_mode.setChecked(False)
+        self.app.processEvents()
+        light = board.grab().toImage().pixelColor(*point)
+        self.assertNotEqual(dark, light)
+
+    def test_reselect_a_saved_player_after_clearing_the_field(self):
+        home = self.home
+        self.app.processEvents()
+        editor = home.player.lineEdit()
+        editor.selectAll()
+        QTest.keyClick(editor, Qt.Key_Backspace)
+        self.app.processEvents()
+        popup = home.player.view()
+        index = popup.model().index(home.player.findText("local pgn"), 0)
+        QTest.mouseClick(popup.viewport(), Qt.LeftButton, pos=popup.visualRect(index).center())
+        self.app.processEvents()
+        self.assertEqual(home.name, "local pgn")
+        self.assertTrue(home.presets.isVisible())
+        self.assertFalse(home.sample.isVisible())

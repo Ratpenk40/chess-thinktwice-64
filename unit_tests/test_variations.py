@@ -33,9 +33,10 @@ class VariationTests(unittest.TestCase):
         return self.window
 
     def play(self, move):
+        cell = self.window.board.width() / 8
         for square in (move[:2], move[2:]):
             index = chess.parse_square(square)
-            pos = QPoint(round(42 + 51 * (index % 8)), round(398 - 51 * (index // 8)))
+            pos = QPoint(round(cell * (index % 8 + .5)), round(cell * (7.5 - index // 8)))
             QTest.mouseClick(self.window.board, Qt.LeftButton, pos=pos)
 
     def test_board_ready_at_start_and_done_preserves_text(self):
@@ -134,9 +135,54 @@ class VariationTests(unittest.TestCase):
         self.assertEqual(common.child(0).childCount(), 0)
         window.tree.itemClicked.emit(common, 0)
         self.assertIs(window.board.position, window.current)
+        self.assertTrue(window.tree.currentItem().icon(0).isNull())
         window.branches.setChecked(False)
         self.assertEqual(card.answer(), before)
         self.assertTrue(window.timer.isActive())
+
+    def test_alternative_replies_share_a_row_below_their_candidate_and_are_clickable(self):
+        window = self.start()
+        card = window.cards[0]
+        card.move.setText("e4")
+        card.lines[0][0].setText("e5")
+        card.add_line("c5", "Sicilian")
+        window.branches.setChecked(True)
+        self.app.processEvents()
+        tree = window.tree
+        candidate = tree.topLevelItem(0)
+        first = tree.visualItemRect(candidate.child(0))
+        second = tree.visualItemRect(candidate.child(1))
+        self.assertEqual(first.top(), second.top())
+        self.assertLess(first.right(), second.left())
+        self.assertLess(tree.visualItemRect(candidate).bottom(), first.top())
+        QTest.mouseClick(tree.viewport(), Qt.LeftButton, pos=second.center())
+        self.assertEqual(window.board.position.peek().uci(), "c7c5")
+        self.assertFalse(tree.currentItem().icon(0).isNull())
+        self.assertTrue(tree.topLevelItem(0).child(0).icon(0).isNull())
+        self.assertEqual(card.lines[1][1].text(), "Sicilian")
+
+    def test_branch_labels_show_move_number_and_side(self):
+        window = self.start()
+        card = window.cards[0]
+        card.move.setText("e4")
+        card.lines[0][0].setText("e5 Nf3")
+        window.branches.setChecked(True)
+        candidate = window.tree.topLevelItem(0)
+        self.assertEqual(candidate.text(0), "1.  e4")
+        self.assertEqual(candidate.child(0).text(0), "1...  e5")
+        self.assertEqual(candidate.child(0).child(0).text(0), "2.  Nf3")
+
+    def test_long_branch_keeps_the_recording_target_in_view(self):
+        window = self.start()
+        window.branches.setChecked(True)
+        self.app.processEvents()
+        for move in ("e2e4", "e7e5", "g1f3", "b8c6", "f1b5", "a7a6", "b5a4", "g8f6"):
+            self.play(move)
+        self.app.processEvents()
+        tree = window.tree
+        current = tree.currentItem()
+        self.assertIn("Nf6", current.text(0))
+        self.assertTrue(tree.viewport().rect().contains(tree.visualItemRect(current)))
 
     def test_replay_and_fork_without_replacing_a_shared_prefix(self):
         window = self.start()
@@ -146,6 +192,7 @@ class VariationTests(unittest.TestCase):
         card = window.cards[0]
         card.lines[0][1].setText("Open game")
         node = window.tree.topLevelItem(0)
+        window.tree.scrollTo(window.tree.indexFromItem(node))
         QTest.mouseClick(window.tree.viewport(), Qt.LeftButton, pos=window.tree.visualItemRect(node).center())
         self.assertEqual(window.board.position.ply(), 1)
         self.play("e7e5")

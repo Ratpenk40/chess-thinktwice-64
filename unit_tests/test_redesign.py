@@ -47,6 +47,126 @@ class RedesignTests(unittest.TestCase):
         self.assertTrue(self.home.isVisible())
         self.assertEqual(self.db.execute("SELECT count(*) FROM games").fetchone()[0], 0)
 
+    def download_games(self):
+        from unit_tests.test_sync import ALL, JAN, game
+        from ctt64.library.sync import sync
+        home = self.home
+        home.player.setCurrentText("alice")
+        home.skip.setValue(0)
+        home.show()
+        with patch("ctt64.library.sync.fetch", side_effect=[[JAN], [game("first")]]):
+            result = sync(self.db, "alice", *ALL, Mock(), lambda: False)
+        home.worker = Mock(result=result)
+        home.finish_sync()
+        return next(b for b in home.findChildren(QPushButton) if b.text() == "Quick practice")
+
+    @patch("ctt64.ui.home.options", return_value={"path": "mock"})
+    @patch.object(EngineTask, "start")
+    def test_first_download_waits_for_interesting_positions(self, start, settings):
+        self.home.path = "synthetic.db"
+        quick = self.download_games()
+        start.assert_called_once()
+        self.assertFalse(quick.isEnabled())
+        labels = [l.text() for l in self.home.findChildren(QLabel) if l.isVisible()]
+        self.assertIn("Finding interesting positions…", labels)
+        quick.click()
+        self.assertFalse(self.db.execute("SELECT 1 FROM sessions").fetchone())
+
+    @patch("ctt64.ui.home.screening", return_value={})
+    @patch("ctt64.ui.home.options", return_value={"path": "mock"})
+    @patch.object(EngineTask, "start")
+    def test_first_quick_practice_uses_only_matching_screened_decisions(self, start, settings, scores):
+        home = self.home
+        home.path = "synthetic.db"
+        quick = self.download_games()
+        scores.return_value = {(1, 0): (0, "Other"), (1, 2): (301, "Blunder"),
+                               (1, 4): (-300, "Difficult defence")}
+        home.preparation.finished.emit()
+        self.assertTrue(quick.isEnabled())
+        self.assertIn("ready", home.discovery_title.text())
+        self.assertNotIn("defence", home.discovery_hint.text())
+        home.skip.setValue(3)
+        self.assertFalse(quick.isEnabled())
+        home.skip.setValue(0)
+        quick.click()
+        self.addCleanup(home.training.close)
+        self.assertEqual(home.training.current.ply(), 4)
+        snapshot = json.loads(self.db.execute("SELECT settings FROM sessions").fetchone()[0])
+        self.assertEqual(snapshot["screening"][0]["category"], "Difficult defence")
+        self.assertEqual(snapshot["bounds"], [-300, 300])
+        home.training.close()
+        self.assertFalse(home.discovery.isVisible())
+
+    @patch("ctt64.ui.home.options", return_value={"path": ""})
+    def test_new_player_without_engine_gets_setup_or_explicit_offline_choice(self, settings):
+        home = self.home
+        quick = self.download_games()
+        buttons = {b.text(): b for b in home.findChildren(QPushButton) if b.isVisible()}
+        self.assertFalse(quick.isEnabled())
+        self.assertIn("Set up Stockfish", buttons)
+        with patch("ctt64.ui.home.Screen") as dialog:
+            dialog.return_value.exec.return_value = False
+            buttons["Set up Stockfish"].click()
+            dialog.assert_called_once_with(home)
+        home.choose_preset("Quick practice")
+        self.assertFalse(home.train.isEnabled())
+        next(b for b in home.findChildren(QPushButton) if b.text() == "Unrestricted random").click()
+        self.assertTrue(home.train.isEnabled())
+        home.train.click()
+        self.addCleanup(home.training.close)
+        snapshot = json.loads(self.db.execute("SELECT settings FROM sessions").fetchone()[0])
+        self.assertIsNone(snapshot["weights"])
+        self.assertNotIn("screening", snapshot)
+
+    @patch("ctt64.ui.home.screening", return_value={})
+    @patch("ctt64.ui.home.options", return_value={"path": "mock"})
+    @patch.object(EngineTask, "start")
+    def test_uninteresting_batch_offers_more_then_filter_recovery(self, start, settings, scores):
+        home = self.home
+        home.path = "synthetic.db"
+        quick = self.download_games()
+        scores.return_value = {(1, 0): (20, "Other")}
+        home.preparation.finished.emit()
+        self.assertFalse(quick.isEnabled())
+        self.assertIn("Prepare more", home.discovery_hint.text())
+        home.prepare.click()
+        scores.return_value.update({(1, 2): (301, "Critical decision"), (1, 4): (0, "Several options")})
+        home.preparation.finished.emit()
+        self.assertFalse(quick.isEnabled())
+        self.assertIn("filters", home.discovery_hint.text())
+        self.assertNotIn("Prepare more", home.discovery_hint.text())
+        self.assertFalse(self.db.execute("SELECT 1 FROM sessions").fetchone())
+
+    @patch("ctt64.ui.home.options", return_value={"path": ""})
+    def test_unscreened_selection_does_not_carry_into_a_first_download(self, settings):
+        home = self.home
+        home.unrestricted()
+        self.download_games()
+        home.navigation.button(home.NEW_SESSION).click()
+        self.assertFalse(home.train.isEnabled())
+        home.unrestricted()
+        self.assertTrue(home.train.isEnabled())
+
+    @patch("ctt64.ui.home.screening", return_value={})
+    @patch("ctt64.ui.home.options", return_value={"path": "mock"})
+    @patch.object(EngineTask, "start")
+    def test_first_practice_shows_progress_and_keeps_matches_when_paused(self, start, settings, scores):
+        home = self.home
+        home.path = "synthetic.db"
+        quick = self.download_games()
+        home.preparation.progress.emit("Screening position 2 of 3")
+        self.assertIn("2 of 3", home.discovery_hint.text())
+        scores.return_value = {(1, 0): (35, "Critical decision")}
+        home.prepare.click()
+        self.assertIsNone(home.preparation)
+        self.assertTrue(quick.isEnabled())
+        self.assertIn("ready", home.discovery_title.text())
+        home.player.setCurrentText("bob")
+        self.assertFalse(home.discovery.isVisible())
+        home.player.setCurrentText("alice")
+        self.assertIn("ready", home.discovery_title.text())
+        self.assertTrue(quick.isEnabled())
+
     def test_screen_batch_is_bounded_and_resumes_missing_work_first(self):
         pool = {i: [(1, str(i)), (3, str(i + 100))] for i in range(60)}
         batch = preparation_batch(pool, {(0, 1): (0, "Other")}, 18)

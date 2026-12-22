@@ -3,6 +3,8 @@ import sqlite3
 import unittest
 from unittest.mock import patch
 
+from PySide6.QtCore import Qt
+from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication
 
 from ctt64.training.decision import save
@@ -53,6 +55,10 @@ class CorrectionTests(unittest.TestCase):
         self.assertIn("Pressure", dialog.overview.notes.toPlainText())
         self.assertTrue(dialog.overview.notes.isReadOnly())
 
+    def test_overview_only_names_the_rank_for_ranked_answers(self):
+        self.assertIn("ranked the best move second", self.open().overview.headline.text())
+        self.assertNotIn("ranked", self.open(ranked=False).overview.headline.text())
+
     def test_legacy_final_does_not_imply_player_rank(self):
         self.report["choices"][0]["final"] = False
         self.report["choices"][1]["final"] = True
@@ -83,6 +89,19 @@ class CorrectionTests(unittest.TestCase):
         view.sources["Your lines"].click()
         self.assertEqual(view.tree.topLevelItem(0).childCount(), 1)
         self.assertEqual(view.tree.topLevelItem(0).child(0).text(0), "d4")
+
+    def test_clicking_a_sibling_variation_card_updates_the_review_board(self):
+        dialog = self.open()
+        dialog.resize(1200, 740)
+        dialog.views.setCurrentWidget(dialog.branches)
+        dialog.show()
+        self.app.processEvents()
+        tree = dialog.branches.tree
+        root = tree.topLevelItem(0)
+        left, right = [tree.visualItemRect(root.child(i)) for i in range(2)]
+        self.assertLess(left.right(), right.left())
+        QTest.mouseClick(tree.viewport(), Qt.LeftButton, pos=right.center())
+        self.assertEqual(dialog.branches.fen, self.report["paths"]["Best play"][1]["fen"])
 
     def test_compare_steps_together_and_holds_shorter_line_at_its_end(self):
         dialog = self.open()

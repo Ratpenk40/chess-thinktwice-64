@@ -3,7 +3,7 @@ import unittest
 
 from PySide6.QtCore import QPoint, Qt
 from PySide6.QtTest import QTest
-from PySide6.QtWidgets import QApplication
+from PySide6.QtWidgets import QApplication, QPushButton
 
 from ctt64.library.sessions import start_session
 from ctt64.library.sync import import_pgn, initialize
@@ -109,6 +109,23 @@ class TrainingPolishTests(unittest.TestCase):
         self.assertEqual(visits, [])
         QTest.keyClick(w, Qt.Key_Right, Qt.AltModifier)
         self.assertEqual(visits, [w.attempts[1]])
+        self.assertEqual(load(self.db, attempt)[0][0]["move"], "e4")
+
+    def test_numbered_exam_buttons_show_answer_state_and_visit_another_position(self):
+        import_pgn(self.db, "1. c4 e5 2. Nc3 *", False)
+        attempt = start_session(self.db, [(1, 0), (2, 2)], "Shared", 7200, 2, {"ranked": True})
+        window = Training(self.db, attempt)
+        self.addCleanup(window.close)
+        window.show()
+        self.app.processEvents()
+        buttons = {b.accessibleName(): b for b in window.findChildren(QPushButton) if b.isVisible()}
+        self.assertIn("Position 1 · Blank", buttons)
+        window.cards[0].move.setText("e4")
+        self.assertIn("Answered", buttons["Position 1 · Blank"].accessibleName())
+        visits = []
+        window.navigate.connect(visits.append)
+        buttons["Position 2 · Blank"].click()
+        self.assertEqual(visits, [window.attempts[1]])
         self.assertEqual(load(self.db, attempt)[0][0]["move"], "e4")
 
     def test_initial_window_fits_the_available_screen(self):

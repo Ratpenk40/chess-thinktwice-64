@@ -14,7 +14,7 @@ from PySide6.QtWidgets import (
 )
 
 from ctt64.training.decision import load
-from ctt64.ui.appearance import board_svg
+from ctt64.ui.appearance import COMBO_STYLE, board_svg
 from .correction import Branches, LinkedLines, Overview, ScrollablePage, scrolled_notes
 from .engine import comparison_preview, saved_comparison
 from .metrics import decision_metrics, numeric, score_text, summary_from_metrics, time_text
@@ -187,7 +187,7 @@ class Comparison(QDialog):
         from matplotlib.backends.backend_qtagg import FigureCanvasQTAgg
         from matplotlib.figure import Figure
 
-        self.setWindowTitle("Compare lines")
+        self.setWindowTitle("Chess ThinkTwice 64  ·  Review")
         self.report = report
         self.candidates = candidates
         self.root = chess.Board(report["paths"]["Best play"][0]["fen"])
@@ -196,31 +196,57 @@ class Comparison(QDialog):
         self.variations = []
         self.moves = {}
         layout = QVBoxLayout(self)
-        header = QHBoxLayout()
-        layout.addLayout(header)
+        layout.setContentsMargins(0, 0, 0, 0)
+        self.views = QTabWidget()
+        self.views.setDocumentMode(True)
+        self.views.tabBar().setDrawBase(False)
+        self.views.setCornerWidget(QLabel("Chess ThinkTwice 64   /   Review", objectName="brand"), Qt.TopLeftCorner)
+        layout.addWidget(self.views)
+        footer = QHBoxLayout()
+        footer.setContentsMargins(22, 6, 22, 14)
+        layout.addLayout(footer)
         engine = f"{config['version']}   ·   {depth_label(config)}" if config else "Offline"
-        header.addWidget(QLabel(f"{engine}   ·   {'White' if self.color else 'Black'} perspective"))
-        self.progress = QLabel("Analysis complete" if config else "Analysis unavailable. Check Stockfish in Settings.")
+        footer.addWidget(QLabel(f"{engine}   ·   {'White' if self.color else 'Black'} perspective",
+                                objectName="muted", wordWrap=True), 1)
+        self.progress = QLabel("Analysis complete" if config else "Analysis unavailable. Check Stockfish in Settings.",
+                               objectName="muted")
         self.progress.setWordWrap(True)
         self.progress.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
-        header.addWidget(self.progress, 1)
+        footer.addWidget(self.progress, 1)
         self.retry = QToolButton(text="Retry analysis")
         QShortcut("Ctrl+R", self.retry, activated=self.retry.click)
         self.retry.setToolTip("Retry analysis (Ctrl+R)")
         self.retry.clicked.connect(lambda: self.done(self.Retry))
         self.retry.setVisible(not config)
-        header.addWidget(self.retry)
-        self.views = QTabWidget()
-        self.views.setStyleSheet("""
-            QTabBar::tab { padding: 7px 12px; border-bottom: 2px solid transparent; }
-            QTabBar::tab:selected { border-color: palette(highlight); font-weight: bold; }
-            QLabel#heading { font-size: 20px; font-weight: bold; }
-            QLabel#section { font-size: 16px; font-weight: bold; }
-            QTreeWidget::item { padding: 6px 4px; }
-            QTreeWidget::item:selected { background: palette(highlight); color: palette(highlighted-text); }
-            QHeaderView::section { padding: 5px; }
+        footer.addWidget(self.retry)
+        self.setStyleSheet(COMBO_STYLE + """
+            QTabWidget::pane { border: 0; border-top: 1px solid palette(mid); }
+            QTabBar, QLabel#brand { background: palette(base); }
+            QLabel#brand { font-size: 15px; font-weight: 600; padding: 15px 24px 15px 20px; }
+            QTabBar::tab { padding: 15px 19px; border-bottom: 3px solid transparent; }
+            QTabBar::tab:hover { background: palette(button); }
+            QTabBar::tab:selected { border-color: palette(highlight); color: palette(highlight); }
+            QLabel#heading { font-size: 24px; font-weight: 600; color: palette(text); }
+            QLabel#section { font-size: 18px; font-weight: 600; }
+            QLabel#muted { color: palette(placeholder-text); }
+            QLabel#eyebrow { font-size: 11px; letter-spacing: 2px; color: palette(highlight); }
+            QLabel#notesTitle { border-top: 1px solid palette(mid); padding-top: 12px; color: palette(highlight); }
+            QPlainTextEdit { border: none; background: palette(window); }
+            QSlider::groove:horizontal { background: palette(mid); height: 4px; border-radius: 2px; }
+            QSlider::sub-page:horizontal { background: palette(highlight); }
+            QSlider::handle:horizontal { background: palette(highlight); border: 2px solid palette(window);
+                                         width: 12px; margin: -6px 0; border-radius: 8px; }
+            QToolButton, QPushButton, QComboBox {
+                background: palette(base); padding: 6px 12px; border: 1px solid palette(mid); border-radius: 6px;
+            }
+            QToolButton:hover, QPushButton:hover { background: palette(button); }
+            QToolButton:focus, QPushButton:focus, QComboBox:focus { border-color: palette(link); }
+            QTreeWidget#ranks { border: 1px solid palette(mid); border-radius: 10px; padding: 6px; }
+            QTreeWidget#ranks::item { padding: 12px 2px; font-size: 15px; }
+            QTreeWidget#ranks::item:selected { background: palette(highlight); color: palette(highlighted-text); }
+            QHeaderView::section { padding: 9px 2px; border: none; border-bottom: 1px solid palette(mid);
+                                   background: palette(base); color: palette(placeholder-text); font-size: 12px; }
         """)
-        layout.addWidget(self.views)
         self.overview = Overview(self.root, candidates, ranked)
         self.overview.refresh(report)
         self.views.addTab(self.overview, "Overview")
@@ -343,19 +369,19 @@ class Comparison(QDialog):
         actions.addWidget(copy)
         self.cancel = QToolButton(text="Stop analysis")
         self.cancel.hide()
-        header.addWidget(self.cancel)
+        footer.addWidget(self.cancel)
         layout.addLayout(actions)
         self.selector.currentIndexChanged.connect(self.plot)
         self.plot(initial)
         available = self.screen().availableGeometry()
-        self.resize(min(1020, available.width() - 40), min(710, available.height() - 70))
+        self.resize(min(1200, available.width() - 40), min(800, available.height() - 70))
 
     def resizeEvent(self, event):
         super().resizeEvent(event)
-        side = max(200, min(416, self.width() // 2 - 48, self.height() - 175))
+        side = max(200, min(self.width() // 2 - 48, self.height() - 212))
         self.overview.board.setFixedSize(side, side)
         self.branches.board.setFixedSize(side, side)
-        pair = max(200, min(384, side, self.height() - 285))
+        pair = max(200, min(side, self.height() - 285))
         for board in self.linked.boards:
             board.setFixedSize(pair, pair)
         small = max(200, min(320, self.width() - 550, self.height() - 340))

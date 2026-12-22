@@ -24,7 +24,8 @@ Quick practice starts with one untimed position, immediate feedback and an optio
 - Inclusive game end dates in local time, with no minimum age.
 - Opening by ECO code or available opening name. Use available metadata, including PGN headers and opening URL slugs. Keep unknown openings selectable.
 - Any combination of opening, middlegame and endgame. Skip the first 10 full moves by default. Allow zero and explain how to include early openings.
-- Quick practice offers unrestricted random selection immediately. Exam retains equal-weight stratified selection and inclusive bounds of −3 to +3 pawns from the player's perspective. Apply filters together. Allow adjustable bounds and unrestricted evaluation. Stratification or active bounds require matching screening results. An explicit switch to unrestricted random selection clears both constraints.
+- Before the first session in a downloaded Chess.com collection, Quick practice requires a screened decision within −3 to +3 pawns, inclusive. Give equal weight to Blunder, Missed opportunity, Difficult defence and Critical decision. Use the current engine profile and all active filters. Keep Quick practice disabled until there is a match. Local PGNs and collections with existing sessions retain unrestricted Quick practice.
+- Exam retains equal-weight stratified selection across all categories and inclusive bounds of −3 to +3 pawns from the player's perspective. Apply filters together. Allow adjustable bounds and unrestricted evaluation. Stratification or active bounds require matching screening results. An explicit switch to unrestricted random selection clears both constraints.
 - Show how many eligible games remain. If too few, offer a shorter session or changed filters. Never silently relax exclusions.
 
 ### Background screening

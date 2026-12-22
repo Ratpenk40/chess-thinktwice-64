@@ -50,6 +50,69 @@ class SessionTests(unittest.TestCase):
             index_game(self.db, game_id, game, False)
         return game_id
 
+    @patch("ctt64.training.window.time.monotonic")
+    def test_live_exam_shows_total_and_position_time_across_revisits(self, now):
+        now.return_value = 0
+        self.home.train.click()
+        now.return_value = 10
+        self.home.training.go_to(1)
+        now.return_value = 30
+        self.home.training.go_to(0)
+        window = self.home.training
+        self.addCleanup(window.close)
+        now.return_value = 35
+        window.timer.timeout.emit()
+        self.assertIn("119:25", window.clock.text())
+        text = " ".join(label.text() for label in window.findChildren(QLabel) if label.isVisible())
+        self.assertIn("Total spent  00:35", text)
+        self.assertIn("This position  00:15", text)
+
+    @patch("ctt64.training.window.time.monotonic")
+    def test_exam_navigator_shows_spent_time_even_for_blank_positions(self, now):
+        now.return_value = 0
+        self.home.train.click()
+        now.return_value = 42
+        self.home.training.go_to(1)
+        window = self.home.training
+        self.addCleanup(window.close)
+        now.return_value = 108
+        window.timer.timeout.emit()
+        self.assertIn("00:42", window.positions[0].text())
+        self.assertIn("01:06", window.positions[1].text())
+        self.assertIn("—", window.positions[2].text())
+        window.cards[0].move.setText("e4")
+        self.assertIn("01:06", window.positions[1].text())
+
+    def test_paper_exam_updates_long_navigator_without_counting_live_time(self):
+        self.home.size_input.setValue(7)
+        self.home.train.click()
+        self.home.training.timing.activated.emit(1)
+        window = self.home.training
+        self.addCleanup(window.close)
+        self.assertTrue(window.picker.isVisible())
+        self.assertIn("—", window.picker.itemText(0))
+        window.minutes.setValue(3)
+        window.paper_seconds.setValue(4)
+        self.assertIn("03:04", window.picker.currentText())
+        self.assertIn("Total entered  03:04", window.exam_times.text())
+        self.assertIn("116:56", window.clock.text())
+        window.go_to(1)
+        second = self.home.training
+        self.addCleanup(second.close)
+        self.assertIn("03:04", second.picker.itemText(0))
+        self.assertIn("—", second.picker.currentText())
+        self.assertIn("Paper time   —", second.clock.text())
+
+    def test_exam_times_leave_room_for_navigation_on_a_short_screen(self):
+        self.home.train.click()
+        window = self.home.training
+        self.addCleanup(window.close)
+        window.stop_recording()
+        window.resize(800, 550)
+        self.app.processEvents()
+        next_button = next(b for b in window.findChildren(QPushButton) if b.text() == "Next")
+        self.assertTrue(window.rect().contains(next_button.mapTo(window, next_button.rect().bottomRight())))
+
     def test_cancel_preserves_answers_drafts_and_screening(self):
         home = self.home
         home.size_input.setValue(3)
