@@ -38,6 +38,25 @@ Under **Analysis details**, retain the table, complete FEN copy and selectable p
 
 Statistics should answer where the player improves, which openings and phases remain hard, whether good moves were considered but ranked poorly, how accurately replies were anticipated and how results vary with thinking time and repeat encounters.
 
+Group closed sessions by training date. Selecting a point in the session date chart highlights its row. For other breakdowns, selecting a row filters the daily trend to that group. Keep undated sessions in the totals and table. A training day with no measurement breaks the line. Show pending analysis separately and give each rate its own denominator.
+
+Group thinking times at 1, 5 and 15 minutes. Each boundary starts the next group. Keep unknown times separate from zero.
+
+## Keyboard shortcuts
+
+| Window | Keys | Action |
+|---|---|---|
+| Main | `Ctrl+1` through `Ctrl+4` | Open Home, New session, History or Statistics |
+| Main | `Ctrl+L`, `Ctrl+F`, `Ctrl+,` | Choose a player, search History or open Settings |
+| New session | `Ctrl+Enter` | Start training |
+| Training | `Ctrl+N`, `Ctrl+B`, `Enter` in the tree | Add a candidate, switch views or visit a branch |
+| Interactive training | `Ctrl+R`, `Alt+Backspace`, `Esc` | Toggle recording, undo a recorded move or stop recording |
+| Saved sessions | `Ctrl+S` while training | Save and exit |
+| Exam | `Alt+Left`, `Alt+Right` | Move to the previous or next position |
+| Stockfish review | `Ctrl+1` through `Ctrl+4` | Open Overview, Branches, Compare or Analysis details |
+| Compare and Analysis details | `Left`, `Right` | Step back or forward one move |
+| Failed analysis | `Ctrl+R` | Retry analysis |
+
 ## Local design references
 
 The preview files are optional, untracked examples. The behavior above remains usable without them.

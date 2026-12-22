@@ -7,10 +7,11 @@ from PySide6.QtCore import QCoreApplication, QStandardPaths, QTimer
 from PySide6.QtWidgets import (
     QCheckBox, QComboBox, QDialog, QDialogButtonBox, QDoubleSpinBox, QFileDialog,
     QFormLayout, QHBoxLayout, QLabel, QLineEdit, QMessageBox, QPushButton, QSpinBox, QTabWidget,
-    QVBoxLayout, QWidget,
+    QVBoxLayout,
 )
 
 from ctt64.library.sessions import CATEGORIES
+from .correction import ScrollablePage
 from .engine import EngineTask, default_engine, options, screening, stockfish_path
 from .install import InstallThread
 from .metrics import numeric
@@ -61,8 +62,10 @@ def run_engine(parent, db, targets, attempt=None, deadline=None):
         task.finished.connect(task.deleteLater)
         return task
     task.wait()
-    if not attempt or task.message != "Analysis complete.":
-        QMessageBox.information(parent, "Stockfish", task.message)
+    if attempt:
+        # Show the actual failure and retry action together in the review.
+        return task
+    QMessageBox.information(parent, "Stockfish", task.message)
 
 
 def comparison_running():
@@ -109,10 +112,11 @@ class Screen(QDialog):
         outer = QVBoxLayout(self)
         self.tabs = QTabWidget()
         outer.addWidget(self.tabs)
-        engine, selection = QWidget(), QWidget()
+        engine, selection = ScrollablePage(), ScrollablePage()
         self.tabs.addTab(engine, "Stockfish")
         self.tabs.addTab(selection, "Position selection")
-        layout = QVBoxLayout(engine)
+        self.resize(620, min(640, home.screen().availableGeometry().height() - 70))
+        layout = QVBoxLayout(engine.widget())
         form = QFormLayout()
         layout.addLayout(form)
         current = options(home.db)
@@ -162,9 +166,9 @@ class Screen(QDialog):
         screen.clicked.connect(self.screen)
         layout.addWidget(screen)
         layout.addWidget(QLabel("Screening uses the current player, date, opening, phase and review filters."))
-        self.status = QLabel()
+        self.status = QLabel(wordWrap=True)
         outer.addWidget(self.status)
-        layout = QVBoxLayout(selection)
+        layout = QVBoxLayout(selection.widget())
         layout.addWidget(QLabel("Stratified selection and evaluation limits require screened positions."))
         self.strategy = QComboBox()
         self.strategy.addItems(["Random", "Stratified"])
@@ -232,6 +236,7 @@ class Screen(QDialog):
 
     def done(self, result):
         if self.installer and self.installer.isRunning():
+            self.installer.finished.disconnect(self.installed)
             self.installer.requestInterruption()
             app = QCoreApplication.instance()
             self.installer.setParent(app)

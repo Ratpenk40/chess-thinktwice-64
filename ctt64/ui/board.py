@@ -23,9 +23,12 @@ class MoveBoard(QSvgWidget):
         self.source = None
         self.floating.hide()
         self.load(board_svg(board, self.original.turn))
+
+    @property
+    def cell(self):
         # Derive the coordinate margin from the SVG's view box.
         width = self.renderer().viewBoxF().width()
-        self.cell = self.width() * chess.svg.SQUARE_SIZE / width
+        return self.width() * chess.svg.SQUARE_SIZE / width
 
     def square_at(self, point):
         margin = (self.width() - 8 * self.cell) / 2

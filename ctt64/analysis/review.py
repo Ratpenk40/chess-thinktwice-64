@@ -15,7 +15,7 @@ from PySide6.QtWidgets import (
 
 from ctt64.training.decision import load
 from ctt64.ui.appearance import board_svg
-from .correction import Branches, LinkedLines, Overview
+from .correction import Branches, LinkedLines, Overview, ScrollablePage, scrolled_notes
 from .engine import comparison_preview, saved_comparison
 from .metrics import decision_metrics, numeric, score_text, summary_from_metrics, time_text
 from .screen import run_engine
@@ -120,13 +120,17 @@ def history(parent, db, attempt):
     if paper:
         feedback += " · Paper times"
     layout.addWidget(QLabel(f"{started or 'Date unavailable'}   ·   {mode} {duration}   ·   "
-                            f"{feedback}   ·   Total {total}"))
+                            f"{feedback}   ·   Total {total}", wordWrap=True))
     layout.addWidget(QLabel(f"{count - cancelled} completed   ·   {cancelled} cancelled   ·   "
                             f"{skipped} skipped   ·   {pending} pending   ·   "
-                            f"{len(decisions)} analysed"))
-    layout.addWidget(grid)
-    layout.addWidget(QLabel(summary_from_metrics(decisions)))
-    dialog.resize(960, 540)
+                            f"{len(decisions)} analysed", wordWrap=True))
+    grid.setAccessibleName("Session positions")
+    layout.addWidget(grid, 3)
+    summary = scrolled_notes(QLabel(summary_from_metrics(decisions)))
+    summary.setAccessibleName("Session summary")
+    layout.addWidget(summary, 2)
+    available = dialog.screen().availableGeometry()
+    dialog.resize(min(960, available.width() - 40), min(540, available.height() - 70))
     dialog.exec()
     dialog.deleteLater()
 
@@ -201,6 +205,8 @@ class Comparison(QDialog):
         self.progress.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
         header.addWidget(self.progress, 1)
         self.retry = QToolButton(text="Retry analysis")
+        QShortcut("Ctrl+R", self.retry, activated=self.retry.click)
+        self.retry.setToolTip("Retry analysis (Ctrl+R)")
         self.retry.clicked.connect(lambda: self.done(self.Retry))
         self.retry.setVisible(not config)
         header.addWidget(self.retry)
@@ -218,9 +224,9 @@ class Comparison(QDialog):
         self.overview = Overview(self.root, candidates, ranked)
         self.overview.refresh(report)
         self.views.addTab(self.overview, "Overview")
-        details = QWidget()
+        details = ScrollablePage()
         self.views.addTab(details, "Analysis details")
-        layout = QVBoxLayout(details)
+        layout = QVBoxLayout(details.widget())
         self.selector = QComboBox()
         self.entries = []
         comments = {}
@@ -241,18 +247,23 @@ class Comparison(QDialog):
         self.views.insertTab(1, self.branches, "Branches")
         self.linked = LinkedLines(self.color, report, comments)
         self.views.insertTab(2, self.linked, "Compare")
+        for i in range(self.views.count()):
+            key = f"Ctrl+{i + 1}"
+            QShortcut(key, self, activated=lambda tab=i: self.views.setCurrentIndex(tab))
+            self.views.setTabToolTip(i, f"{self.views.tabText(i)} ({key})")
         self.selector.setCurrentIndex(initial)
         self.selector.setVisible(bool(self.entries))
         layout.addWidget(self.selector)
         self.detail = QLabel()
-        self.detail.setWordWrap(True)
-        layout.addWidget(self.detail)
+        notes = scrolled_notes(self.detail)
+        notes.setFixedHeight(notes.minimumHeight())
+        layout.addWidget(notes)
         top = QHBoxLayout()
         layout.addLayout(top)
         left = QVBoxLayout()
+        left.setAlignment(Qt.AlignTop)
         top.addLayout(left)
         self.board = QSvgWidget()
-        self.board.setFixedSize(320, 320)
         left.addWidget(self.board, alignment=Qt.AlignHCenter)
         controls = QHBoxLayout()
         left.addLayout(controls)
@@ -265,7 +276,7 @@ class Comparison(QDialog):
         self.previous.setToolTip("Previous move (Left)")
         self.previous.clicked.connect(lambda: self.step(-1))
         controls.addWidget(self.previous)
-        self.location = QLabel()
+        self.location = QLabel(wordWrap=True)
         self.location.setAlignment(Qt.AlignCenter)
         controls.addWidget(self.location, 1)
         self.next = QToolButton()
@@ -336,7 +347,19 @@ class Comparison(QDialog):
         layout.addLayout(actions)
         self.selector.currentIndexChanged.connect(self.plot)
         self.plot(initial)
-        self.resize(1020, 710)
+        available = self.screen().availableGeometry()
+        self.resize(min(1020, available.width() - 40), min(710, available.height() - 70))
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        side = max(200, min(416, self.width() // 2 - 48, self.height() - 175))
+        self.overview.board.setFixedSize(side, side)
+        self.branches.board.setFixedSize(side, side)
+        pair = max(200, min(384, side, self.height() - 285))
+        for board in self.linked.boards:
+            board.setFixedSize(pair, pair)
+        small = max(200, min(320, self.width() - 550, self.height() - 340))
+        self.board.setFixedSize(small, small)
 
     def show_lines(self):
         # The root ranking is fixed once the first search returns.

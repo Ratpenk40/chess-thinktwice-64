@@ -61,6 +61,7 @@ class Candidate(QGroupBox):
         line.textEdited.connect(self.typing)
         note.textChanged.connect(self.edited)
         record = QPushButton("Record")
+        record.setToolTip("Toggle recording (Ctrl+R) or stop (Esc)")
         self.records.append(record)
         controls = QWidget()
         buttons = QHBoxLayout(controls)
@@ -78,6 +79,7 @@ class Candidate(QGroupBox):
         self.lines.append((line, note))
         self.layout_replies()
         if self.isVisible():
+            line.show()
             line.setFocus()
 
     def rank_reply(self, line, delta):

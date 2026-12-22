@@ -6,23 +6,46 @@ from PySide6.QtGui import QShortcut
 from PySide6.QtSvgWidgets import QSvgWidget
 from PySide6.QtWidgets import (
     QApplication, QCheckBox, QComboBox, QHBoxLayout, QHeaderView, QLabel, QPlainTextEdit, QSlider,
-    QToolButton, QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget,
+    QScrollArea, QToolButton, QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget,
 )
 
 from ctt64.ui.appearance import board_svg
 from .metrics import decision_metrics, score_text
 
 
-class Overview(QWidget):
+class ScrollablePage(QScrollArea):
+    """Keep the tabs and engine controls in reach when a page needs scrolling."""
+
+    def __init__(self):
+        super().__init__(widgetResizable=True, frameShape=QScrollArea.NoFrame)
+        self.setWidget(QWidget())
+        QApplication.instance().focusChanged.connect(self.reveal_focus)
+
+    def reveal_focus(self, previous, current):
+        if current and self.widget().isAncestorOf(current):
+            self.ensureWidgetVisible(current)
+
+
+def scrolled_notes(label):
+    label.setTextFormat(Qt.PlainText)
+    label.setAlignment(Qt.AlignLeft | Qt.AlignTop)
+    label.setWordWrap(True)
+    label.setTextInteractionFlags(Qt.TextSelectableByMouse | Qt.TextSelectableByKeyboard)
+    area = QScrollArea(widgetResizable=True, frameShape=QScrollArea.NoFrame)
+    area.setWidget(label)
+    area.setMinimumHeight(3 * label.fontMetrics().height() + 8)
+    return area
+
+
+class Overview(ScrollablePage):
     def __init__(self, root, answers, ranked):
         super().__init__()
         self.root = root
         self.ranked = ranked
-        layout = QHBoxLayout(self)
+        layout = QHBoxLayout(self.widget())
         layout.setSpacing(20)
         self.board = QSvgWidget()
-        self.board.setFixedSize(416, 416)
-        layout.addWidget(self.board)
+        layout.addWidget(self.board, alignment=Qt.AlignTop)
         column = QVBoxLayout()
         layout.addLayout(column, 1)
         self.headline = QLabel(objectName="heading")
@@ -90,16 +113,16 @@ class Overview(QWidget):
             self.metrics.setText("     ".join(labels[:2]) + "\n" + "     ".join(labels[2:]))
 
 
-class Branches(QWidget):
+class Branches(ScrollablePage):
     def __init__(self, color, notes):
         super().__init__()
         self.color = color
         self.comments = notes
-        layout = QHBoxLayout(self)
+        layout = QHBoxLayout(self.widget())
         left = QVBoxLayout()
+        left.setAlignment(Qt.AlignTop)
         layout.addLayout(left)
         self.board = QSvgWidget()
-        self.board.setFixedSize(416, 416)
         left.addWidget(self.board)
         self.copy = QToolButton(text="Copy selected FEN")
         self.copy.clicked.connect(lambda: QApplication.clipboard().setText(self.fen))
@@ -178,13 +201,13 @@ class Branches(QWidget):
         self.notes.setPlainText("\n".join(notes))
 
 
-class LinkedLines(QWidget):
+class LinkedLines(ScrollablePage):
     def __init__(self, color, report, notes):
         super().__init__()
         self.color = color
         self.notes = notes
         self.paths = report["paths"]
-        layout = QVBoxLayout(self)
+        layout = QVBoxLayout(self.widget())
         columns = QHBoxLayout()
         layout.addLayout(columns)
         self.lines, self.boards, self.labels = [], [], []
@@ -201,12 +224,11 @@ class LinkedLines(QWidget):
             self.lines.append(line)
             column.addWidget(line)
             board = QSvgWidget()
-            board.setFixedSize(384, 384)
             self.boards.append(board)
             column.addWidget(board, alignment=Qt.AlignHCenter)
-            label = QLabel(wordWrap=True, textFormat=Qt.PlainText)
+            label = QLabel()
             self.labels.append(label)
-            column.addWidget(label)
+            column.addWidget(scrolled_notes(label), 1)
             copy = QToolButton(text="Copy FEN")
             copy.clicked.connect(lambda _, side=index: QApplication.clipboard().setText(self.fens[side]))
             column.addWidget(copy)

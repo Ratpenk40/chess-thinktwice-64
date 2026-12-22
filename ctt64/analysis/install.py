@@ -12,7 +12,7 @@ from PySide6.QtCore import QThread
 
 
 def install_stockfish(target: Path, cancelled):
-    if target.is_file():
+    if target.is_file() or cancelled():
         return
     target.parent.mkdir(parents=True, exist_ok=True)
     name = target.with_suffix(".zip").name
@@ -20,6 +20,8 @@ def install_stockfish(target: Path, cancelled):
         "https://api.github.com/repos/official-stockfish/Stockfish/releases/tags/sf_19", timeout=15
     ) as response:
         release = json.load(response)
+    if cancelled():
+        return
     asset = next((a for a in release["assets"] if a["name"] == name), None)
     if not asset or not asset.get("digest") or release["tag_name"] != "sf_19":
         raise ValueError("Official Stockfish 19 download or digest unavailable.")

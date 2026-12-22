@@ -4,10 +4,11 @@ import sqlite3
 import time
 
 import chess.pgn
-from PySide6.QtCore import QTimer, Signal
+from PySide6.QtCore import Qt, QTimer, Signal
+from PySide6.QtGui import QShortcut
 from PySide6.QtPrintSupport import QPrintPreviewDialog, QPrinter
 from PySide6.QtWidgets import (
-    QApplication, QButtonGroup, QCheckBox, QComboBox, QHBoxLayout,
+    QApplication, QBoxLayout, QButtonGroup, QCheckBox, QComboBox, QHBoxLayout,
     QLabel, QLineEdit, QMessageBox, QPushButton, QScrollArea, QSpinBox,
     QTreeWidget, QVBoxLayout, QWidget,
 )
@@ -79,26 +80,37 @@ class Training(QWidget):
             QLabel#clock { font-size: 15px; font-weight: bold; }
             QLabel#heading { color: palette(link); font-weight: bold; }
         """)
-        layout = QHBoxLayout(self)
-        layout.setSpacing(18)
+        frame = QVBoxLayout(self)
+        frame.setContentsMargins(0, 0, 0, 0)
+        viewport = QScrollArea()
+        viewport.setWidgetResizable(True)
+        frame.addWidget(viewport)
+        content = QWidget()
+        viewport.setWidget(content)
+        self.panes = QHBoxLayout(content)
+        self.panes.setSpacing(12)
         left = QVBoxLayout()
         left.setSpacing(6)
-        layout.addLayout(left)
+        self.panes.addLayout(left)
         matchup = QLabel(game_heading(db, attempt))
         matchup.setWordWrap(True)
         left.addWidget(matchup)
         left.addWidget(QLabel(encounter_text(db, self.player, session, self.current)))
         self.clock = QLabel(objectName="clock")
+        self.clock.setWordWrap(True)
         left.addWidget(self.clock)
         self.board = MoveBoard(self.current)
         self.board.played.connect(self.record_move)
         self.recording = None
-        left.addWidget(self.board)
+        left.addWidget(self.board, alignment=Qt.AlignHCenter)
         self.undo = QPushButton("Undo last move")
+        QShortcut("Alt+Backspace", self.undo, activated=self.undo.click)
+        self.undo.setToolTip("Undo the last recorded move (Alt+Backspace)")
         self.undo.clicked.connect(self.undo_move)
         self.undo.hide()
         left.addWidget(self.undo)
         self.history = QComboBox()
+        self.history.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
         for count in range(4):
             self.history.addItem(f"{count}  ·  {context(self.current, count)}")
         self.history.setCurrentIndex(2)
@@ -109,13 +121,15 @@ class Training(QWidget):
 
         right = QVBoxLayout()
         right.setSpacing(10)
-        layout.addLayout(right)
+        self.panes.addLayout(right, 1)
         self.heading = QLabel(objectName="heading")
         self.heading.setWordWrap(True)
         right.addWidget(self.heading)
         self.branches = QPushButton("Show as branches", checkable=True)
-        self.branches.setMinimumWidth(150)
+        self.branches.setToolTip("Switch answer view (Ctrl+B)")
+        QShortcut("Ctrl+B", self.branches, activated=self.branches.click)
         toolbar = QHBoxLayout()
+        toolbar.setSpacing(5)
         toolbar.addWidget(self.branches)
         toolbar.addStretch()
         right.addLayout(toolbar)
@@ -127,12 +141,12 @@ class Training(QWidget):
         self.tree.setStyleSheet("QTreeWidget::item { padding: 4px; }")
         self.tree.hide()
         right.addWidget(self.tree)
-        scroll = QScrollArea()
-        scroll.setWidgetResizable(True)
-        scroll.setMinimumWidth(504)
+        self.editor = QScrollArea()
+        self.editor.setWidgetResizable(True)
+        self.editor.setMinimumSize(320, 164)
         form = QWidget()
-        scroll.setWidget(form)
-        right.addWidget(scroll)
+        self.editor.setWidget(form)
+        right.addWidget(self.editor)
         self.rows = QVBoxLayout(form)
         self.rows.addStretch()
         self.selection = QButtonGroup(self)
@@ -142,6 +156,7 @@ class Training(QWidget):
         self.active_card = self.cards[0]
         self.branches.toggled.connect(self.change_view)
         self.tree.itemClicked.connect(self.visit_branch)
+        self.tree.itemActivated.connect(self.visit_branch)
 
         self.message = QLabel()
         self.board.error.connect(self.message.setText)
@@ -153,10 +168,15 @@ class Training(QWidget):
         self.timer.timeout.connect(self.persist)
         self.update_clock(self.elapsed)
         if status == "draft":
+            QShortcut(Qt.Key_Escape, self, activated=self.stop_recording)
+            if not self.strict:
+                QShortcut("Ctrl+R", self, activated=self.toggle_recording)
             self.branches.setChecked(player_preferences(db, self.player)["branches"])
             if not sample:
                 leave = QPushButton("Save and exit")
                 leave.clicked.connect(self.close)
+                leave.setToolTip("Save and exit (Ctrl+S)")
+                QShortcut("Ctrl+S", leave, activated=leave.click)
                 toolbar.addWidget(leave)
             with db:
                 db.execute("""UPDATE attempts SET first_seen_utc=datetime('now')
@@ -165,6 +185,8 @@ class Training(QWidget):
                     db.execute("UPDATE sessions SET current_attempt=? WHERE id=?", (attempt, session))
             self.heading.setText("Type moves in SAN or click Record to play a line on the board.")
             add = QPushButton("Add candidate")
+            add.setToolTip("Add candidate (Ctrl+N)")
+            QShortcut("Ctrl+N", add, activated=add.click)
             add.clicked.connect(lambda: self.add_candidate({}))
             toolbar.insertWidget(1, add)
             actions = []
@@ -197,17 +219,21 @@ class Training(QWidget):
                     left.addLayout(fields)
                     left.addWidget(QLabel("Clock paused for all positions. Zero means time unknown."))
                 previous = QPushButton("Previous")
+                previous.setToolTip("Previous position (Alt+Left)")
+                QShortcut("Alt+Left", previous, activated=previous.click)
                 previous.setEnabled(self.index > 0)
                 previous.clicked.connect(lambda: self.go_to(self.index - 1))
                 self.actions.addWidget(previous)
                 self.picker = QComboBox()
-                self.picker.setMinimumContentsLength(21)
+                self.picker.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
                 for number, row in enumerate(rows, 1):
                     self.picker.addItem(position_label(number, json.loads(row[3])))
                 self.picker.setCurrentIndex(self.index)
                 self.picker.activated.connect(self.go_to)
-                self.actions.addWidget(self.picker)
+                self.actions.addWidget(self.picker, 1)
                 following = QPushButton("Next")
+                following.setToolTip("Next position (Alt+Right)")
+                QShortcut("Alt+Right", following, activated=following.click)
                 following.setEnabled(self.index + 1 < len(rows))
                 following.clicked.connect(lambda: self.go_to(self.index + 1))
                 self.actions.addWidget(following)
@@ -235,11 +261,29 @@ class Training(QWidget):
                 self.begin_recording(self.cards[0], 0, self.current.copy())
         else:
             self.show_summary(status)
+        available = self.screen().availableGeometry()
+        self.resize(min(940, available.width()), min(700, available.height() - 60))
+
+    def resizeEvent(self, event):
+        # Leave room for the clock and editor. Narrow windows scroll vertically.
+        narrow = self.width() < 640
+        self.panes.setDirection(QBoxLayout.TopToBottom if narrow else QBoxLayout.LeftToRight)
+        if narrow:
+            side = max(240, min(380, self.width() - 36, self.height() - 180))
+        else:
+            target = max(440, self.width() - 500)
+            side = max(240, min(640, target, self.width() - 360, self.height() - (260 if self.exam else 180)))
+        self.board.setFixedSize(side, side)
+        super().resizeEvent(event)
 
     def change_view(self, enabled):
-        self.branches.setText("Show written lines" if enabled else "Show as branches")
+        self.branches.setText("Written lines" if enabled else "Show as branches")
         self.tree.setVisible(enabled)
         self.refresh_tree()
+        if enabled:
+            self.tree.setFocus()
+        else:
+            self.active_card.move.setFocus()
         try:
             save_preferences(self.db, self.player, branches=enabled)
         except sqlite3.Error as error:
@@ -311,6 +355,7 @@ class Training(QWidget):
                 self.begin_recording(card, 0, self.current.copy())
             self.refresh_tree()
             card.move.setFocus()
+            QTimer.singleShot(0, self.editor, lambda: self.editor.ensureWidgetVisible(card.move))
 
     def rank_candidate(self, delta):
         card = self.sender()
@@ -326,6 +371,21 @@ class Training(QWidget):
             card.setTitle("1 · Final decision" if not index else f"{index + 1} · Candidate")
             card.rank_controls.itemAt(1).widget().setEnabled(index > 0)
             card.rank_controls.itemAt(2).widget().setEnabled(index < len(self.cards) - 1)
+
+    def toggle_recording(self):
+        if not self.timer.isActive() or self.strict:
+            return
+        if self.recording:
+            self.stop_recording()
+            return
+        focus = self.focusWidget()
+        card = next((item for item in self.cards if item.isAncestorOf(focus)), self.active_card)
+        for row, fields in enumerate(card.lines):
+            if focus in fields or focus is card.records[row]:
+                card.records[row].click()
+                return
+        if card.records:
+            card.records[0].click()
 
     def record_line(self, line, button):
         if self.strict:

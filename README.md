@@ -26,4 +26,6 @@ Click **Try a sample position** to play offline. The sample disappears when you 
 
 For engine feedback, open **Settings** to install Stockfish on Windows x64 or choose your executable. After submitting, open **Compare with Stockfish**. Under **Analysis details**, click a plot point to see that position on the board.
 
-Return to **Home** to resume a draft or **History** to review a session. Switch players in the sidebar. Each player keeps their own **Dark mode** setting. Games and answers are saved locally for offline practice.
+Resume drafts on **Home** or search **History** with `Ctrl+F`. Open **Statistics** with `Ctrl+4`, choose a measure and break it down by **Phase**. Select **Endgame** to see your daily trend.
+
+Switch players in the sidebar. Each player keeps their own **Dark mode** setting. Games and answers stay on your computer. [Keyboard shortcuts](doc/UX.md#keyboard-shortcuts)

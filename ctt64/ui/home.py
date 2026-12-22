@@ -4,21 +4,24 @@ from contextlib import closing
 from datetime import date, datetime, time, timedelta, timezone
 from pathlib import Path
 
-from PySide6.QtCore import QThread, Signal
-from PySide6.QtGui import QPixmap
+from PySide6.QtCore import Qt, QThread, Signal
+from PySide6.QtGui import QPixmap, QShortcut
 from PySide6.QtWidgets import (
     QButtonGroup, QCheckBox, QComboBox, QDialog, QDialogButtonBox, QFormLayout,
     QFrame, QHBoxLayout, QLabel, QLineEdit, QMessageBox, QPlainTextEdit, QPushButton, QSpinBox,
-    QStackedWidget, QVBoxLayout, QWidget,
+    QScrollArea, QStackedWidget, QVBoxLayout, QWidget,
 )
 
 from ctt64.analysis.engine import EngineTask, options, screening
+from ctt64.analysis.metrics import time_text
 from ctt64.analysis.review import history
 from ctt64.analysis.screen import DEFAULT_BOUNDS, Screen, comparison_running, filter_pool, preparation_batch
+from ctt64.analysis.statistics import statistics_rows, summarize
 from ctt64.library.sessions import CATEGORIES, LOCAL_PGN, MODES, PHASES, clock_text, draw, eligible, start_session
 from ctt64.library.sync import import_pgn, initialize, player_preferences, save_preferences, sync
 from ctt64.training.window import Training
 from .appearance import apply_theme
+from .progress import Statistics
 
 
 class ImportThread(QThread):
@@ -54,7 +57,7 @@ def date_range(first: str, last: str, local_pgn=False) -> tuple[int, int]:
 
 
 class Home(QWidget):
-    HOME, NEW_SESSION, HISTORY = range(3)
+    HOME, NEW_SESSION, HISTORY, STATISTICS = range(4)
 
     def __init__(self, db, path):
         super().__init__()
@@ -72,40 +75,54 @@ class Home(QWidget):
         self.sidebar.setObjectName("sidebar")
         root.addWidget(self.sidebar)
         menu = QVBoxLayout(self.sidebar)
-        menu.setContentsMargins(18, 24, 18, 24)
+        menu.setContentsMargins(16, 14, 16, 14)
+        menu.setSpacing(6)
         logo = QPixmap(str(Path(__file__).resolve().parents[2] / "assets" / "CTT64-Neon-Circuit.png"))
-        logo.setDevicePixelRatio(logo.width() / 240)
+        logo.setDevicePixelRatio(logo.width() / 204)
         brand = QLabel(objectName="brand")
         brand.setAccessibleName("Chess ThinkTwice 64")
         brand.setPixmap(logo)
         menu.addWidget(brand)
-        menu.addSpacing(24)
+        menu.addSpacing(12)
         menu.addWidget(QLabel("Player"))
         self.player = QComboBox()
         self.player.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
-        self.player.setMinimumContentsLength(19)
+        self.player.setMinimumContentsLength(15)
         self.player.setEditable(True)
         self.player.setCompleter(None)
         self.player.setInsertPolicy(QComboBox.NoInsert)
         self.player.lineEdit().setPlaceholderText("Chess.com username")
+        self.player.setAccessibleName("Player")
+        self.player.setToolTip("Choose a player or type a username (Ctrl+L)")
+        QShortcut("Ctrl+L", self.player, activated=self.player.setFocus)
         players = db.execute("SELECT DISTINCT player FROM games ORDER BY player")
         self.player.addItems([row[0] for row in players])
         selected = db.execute("SELECT player FROM selection").fetchone()
         if selected:
             self.player.setCurrentText(selected[0])
         menu.addWidget(self.player)
-        menu.addSpacing(20)
+        menu.addSpacing(10)
         self.navigation = QButtonGroup(self)
         self.pages = QStackedWidget()
-        for name in ("Home", "New session", "History"):
+        for name in ("Home", "New session", "History", "Statistics"):
             button = QPushButton(name, checkable=True)
             menu.addWidget(button)
-            self.navigation.addButton(button, self.pages.addWidget(QWidget()))
+            page = QWidget()
+            QVBoxLayout(page)
+            scroll = QScrollArea(frameShape=QFrame.NoFrame, widgetResizable=True)
+            scroll.setWidget(page)
+            page.setAutoFillBackground(False)
+            scroll.viewport().setAutoFillBackground(False)
+            self.navigation.addButton(button, self.pages.addWidget(scroll))
+            shortcut = f"Ctrl+{self.pages.count()}"
+            button.setToolTip(f"{name} ({shortcut})")
+            QShortcut(shortcut, button, activated=button.click)
         self.navigation.button(self.HOME).setChecked(True)
         self.navigation.idClicked.connect(self.pages.setCurrentIndex)
         menu.addStretch()
         settings_button = QPushButton("Settings")
         settings_button.clicked.connect(self.configure)
+        QShortcut("Ctrl+,", settings_button, activated=settings_button.click)
         menu.addWidget(settings_button)
         self.dark_mode = QCheckBox("Dark mode")
         menu.addWidget(self.dark_mode)
@@ -113,11 +130,11 @@ class Home(QWidget):
         self.dark_mode.toggled.connect(self.save_player_settings)
 
         layout = QVBoxLayout()
-        layout.setContentsMargins(24, 22, 30, 22)
+        layout.setContentsMargins(18, 16, 18, 16)
         root.addLayout(layout, 1)
-        self.heading = QLabel("Home", objectName="heading")
+        self.heading = QLabel("Home", objectName="heading", wordWrap=True)
         layout.addWidget(self.heading)
-        self.library = QLabel()
+        self.library = QLabel(wordWrap=True)
         layout.addWidget(self.library)
         layout.addSpacing(12)
         self.dates_box = QWidget()
@@ -146,7 +163,7 @@ class Home(QWidget):
         progress.addWidget(self.preparation_label, 1)
         progress.addWidget(self.prepare)
         layout.addLayout(progress)
-        home = QVBoxLayout(self.pages.widget(self.HOME))
+        home = self.pages.widget(self.HOME).widget().layout()
         home.setContentsMargins(0, 8, 0, 0)
         source = QHBoxLayout()
         self.sync_button = QPushButton("Sync")
@@ -164,6 +181,7 @@ class Home(QWidget):
         home.addWidget(self.continue_label)
         self.draft = None
         self.sessions = QComboBox()
+        self.sessions.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
         self.sessions.currentIndexChanged.connect(self.select_session)
         home.addWidget(self.sessions)
         self.draft_info = QLabel()
@@ -194,12 +212,14 @@ class Home(QWidget):
             customize.clicked.connect(lambda checked, preset=name: self.choose_preset(preset))
             column.addWidget(customize)
         home.addWidget(self.presets)
+        self.progress = QLabel(wordWrap=True)
+        home.addWidget(self.progress)
         self.recent = QPushButton()
         self.recent.clicked.connect(self.review_recent)
         home.addWidget(self.recent)
         home.addStretch()
 
-        session = QVBoxLayout(self.pages.widget(self.NEW_SESSION))
+        session = self.pages.widget(self.NEW_SESSION).widget().layout()
         session.setContentsMargins(0, 8, 0, 0)
         form = QFormLayout()
         form.setContentsMargins(0, 0, 0, 0)
@@ -276,13 +296,25 @@ class Home(QWidget):
         session.addWidget(self.count)
         self.train = QPushButton("Train", objectName="primary")
         self.train.clicked.connect(self.start_training)
-        session.addWidget(self.train)
+        self.train.setToolTip("Start training (Ctrl+Enter)")
+        QShortcut("Ctrl+Return", self.train, activated=self.train.click)
+        layout.insertWidget(layout.indexOf(self.pages) + 1, self.train)
+        self.train.hide()
         session.addStretch()
 
-        past = QVBoxLayout(self.pages.widget(self.HISTORY))
+        past = self.pages.widget(self.HISTORY).widget().layout()
         past.setContentsMargins(0, 8, 0, 0)
+        self.find_session = QLineEdit(placeholderText="Find by session number, date or clock")
+        self.find_session.setClearButtonEnabled(True)
+        self.find_session.textChanged.connect(self.filter_history)
+        QShortcut("Ctrl+F", self.sidebar, activated=self.search_history)
+        past.addWidget(self.find_session)
         self.history = QComboBox()
+        self.history.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
         past.addWidget(self.history)
+        self.history_info = QLabel(wordWrap=True)
+        past.addWidget(self.history_info)
+        self.history.currentIndexChanged.connect(self.show_history_info)
         self.empty_history = QLabel("Finished and cancelled sessions will appear here.")
         past.addWidget(self.empty_history)
         buttons = QHBoxLayout()
@@ -294,6 +326,13 @@ class Home(QWidget):
         buttons.addWidget(self.summary)
         past.addStretch()
         self.latest.clicked.connect(lambda: self.start_training(True))
+        stats = self.pages.widget(self.STATISTICS).widget().layout()
+        stats.setContentsMargins(0, 8, 0, 0)
+        self.empty_stats = QLabel("Finish a session to see how your decisions change over time.")
+        self.empty_stats.setWordWrap(True)
+        stats.addWidget(self.empty_stats)
+        self.statistics = Statistics()
+        stats.addWidget(self.statistics)
         self.pages.currentChanged.connect(self.change_page)
         self.player.currentTextChanged.connect(self.change_player)
         self.first.textChanged.connect(self.refresh)
@@ -301,6 +340,8 @@ class Home(QWidget):
         self.opening.currentTextChanged.connect(self.refresh)
         self.skip.valueChanged.connect(self.refresh)
         self.change_player()
+        available = self.screen().availableGeometry()
+        self.resize(min(1060, available.width() - 32), min(720, available.height() - 64))
 
     def choose_preset(self, name, start=False, previous=None):
         self.navigation.button(self.NEW_SESSION).click()
@@ -321,8 +362,14 @@ class Home(QWidget):
         self.choose_preset("Quick practice", start=True, previous=previous)
 
     def review_recent(self):
+        self.find_session.clear()
         self.history.setCurrentIndex(0)
         self.start_training(True)
+
+    def search_history(self):
+        self.navigation.button(self.HISTORY).click()
+        self.find_session.setFocus()
+        self.find_session.selectAll()
 
     def try_sample(self):
         # Discard the entire sample on exit, including flags and answers.
@@ -343,14 +390,23 @@ class Home(QWidget):
         if page == self.HOME and not self.sample.isHidden():
             self.heading.setText("Would you play the same move again?")
         self.message.clear()
-        self.dates_box.setVisible(page != self.HISTORY)
+        self.dates_box.setVisible(page in (self.HOME, self.NEW_SESSION))
+        self.show_preparation()
+        self.train.setVisible(page == self.NEW_SESSION)
         if page == self.NEW_SESSION:
             self.sessions.setCurrentIndex(self.sessions.count() - 1)
         elif page == self.HOME and not self.draft:
             self.sessions.setCurrentIndex(0)
+        elif page == self.STATISTICS:
+            self.refresh_progress()
+        self.pages.currentWidget().verticalScrollBar().setValue(0)
+        target = (self.player, self.opening, self.find_session, self.statistics.metric)[page]
+        if target.isVisible():
+            target.setFocus()
 
     def change_player(self):
         self.pause_preparation()
+        self.sync_button.setText("Sync")
         self.preparation_label.clear()
         self.prepare.setText("Prepare positions")
         self.name = self.player.currentText().strip().casefold()
@@ -379,18 +435,44 @@ class Home(QWidget):
         except sqlite3.Error as error:
             self.message.setText(f"Could not save player settings: {error}")
 
-    def update_attempt(self, preferred_first=None):
+    def filter_history(self):
+        query = self.find_session.text().strip().casefold()
+        self.history.blockSignals(True)
         self.history.clear()
+        for label, first, info in self.past_sessions:
+            if query in label.casefold():
+                self.history.addItem(label, first)
+                self.history.setItemData(self.history.count() - 1, info, Qt.ToolTipRole)
+        self.history.blockSignals(False)
+        found = bool(self.history.count())
+        self.empty_history.setText("No matches. Clear the search or try another date." if query else
+                                   "Finished and cancelled sessions will appear here.")
+        self.empty_history.setVisible(not found)
+        self.history.setVisible(found)
+        self.history_info.setVisible(found)
+        self.latest.setEnabled(found)
+        self.summary.setEnabled(found)
+        self.show_history_info()
+
+    def show_history_info(self):
+        self.history_info.setText(self.history.currentData(Qt.ToolTipRole) or "")
+
+    def update_attempt(self, preferred_first=None):
+        self.past_sessions = []
         self.sessions.blockSignals(True)
         self.sessions.clear()
         selected = 0
-        for session, date, count, mode, seconds, delayed, paper, first, draft, cancelled in self.db.execute("""
+        for row in self.db.execute("""
             SELECT sessions.id, started, count, mode, seconds, delayed, paper, min(attempts.id),
                    coalesce(max(CASE WHEN status='draft' AND attempts.id=current_attempt THEN attempts.id END),
-                            min(CASE WHEN status='draft' THEN attempts.id END)), max(status='cancelled')
-            FROM sessions JOIN attempts ON session_id=sessions.id JOIN games ON games.id=game_id
+                            min(CASE WHEN status='draft' THEN attempts.id END)), max(status='cancelled'),
+                   sum(thinking_seconds), sum(status='submitted'), sum(status='skipped'),
+                   sum(status='submitted' AND thinking_seconds IS NULL)
+            FROM sessions JOIN timed_attempts AS attempts ON session_id=sessions.id JOIN games ON games.id=game_id
             WHERE player=? GROUP BY sessions.id ORDER BY sessions.id DESC
         """, (self.name,)):
+            (session, date, count, mode, seconds, delayed, paper, first, draft, cancelled,
+             total, answered, skipped, missing) = row
             size = "1 position" if count == 1 else f"{count} positions"
             label = f"Session {session} · {date or 'Earlier'} · {size} · {mode}"
             if paper:
@@ -401,7 +483,15 @@ class Home(QWidget):
                 self.sessions.addItem(label, (draft, count, mode, seconds, delayed))
             else:
                 state = "Cancelled" if cancelled else "Complete"
-                self.history.addItem(f"History · {label} · {state}", first)
+                duration = time_text(total) if total is not None else "Unknown"
+                if missing:
+                    duration += f" ({missing} missing)"
+                info = f"{answered} answered   ·   {skipped} skipped   ·   Time {duration}"
+                self.past_sessions.append((f"{label} · {state}", first, info))
+        if self.find_session.text():
+            self.find_session.clear()
+        else:
+            self.filter_history()
         self.sessions.addItem("New session")
         if self.pages.currentIndex() == self.NEW_SESSION:
             selected = self.sessions.count() - 1
@@ -410,7 +500,7 @@ class Home(QWidget):
         games, = self.db.execute("SELECT count(*) FROM games WHERE player=?", (self.name,)).fetchone()
         drafts = self.sessions.count() - 1
         self.sample.setVisible(not games)
-        self.prepare.setVisible(bool(games))
+        self.show_preparation()
         self.presets.setVisible(bool(games))
         if self.pages.currentIndex() == self.HOME:
             self.heading.setText("Home" if games else "Would you play the same move again?")
@@ -418,14 +508,27 @@ class Home(QWidget):
                              if games else "Enter a Chess.com username to sync games or paste a PGN on Home.")
         self.continue_label.setVisible(bool(drafts))
         self.sessions.setVisible(bool(drafts))
-        self.empty_history.setVisible(not self.history.count())
-        self.history.setVisible(bool(self.history.count()))
+        self.find_session.setVisible(bool(self.past_sessions))
         self.recent.setVisible(bool(self.history.count()))
-        self.recent.setText(self.history.itemText(0).replace("History ·", "Review latest ·"))
-        self.latest.setEnabled(bool(self.history.count()))
-        self.summary.setEnabled(self.latest.isEnabled())
+        self.refresh_progress()
+        self.recent.setText("Review latest · " + self.history.itemText(0).split(" · ", 2)[0])
+        self.recent.setToolTip(self.history.itemText(0))
         self.refresh()
         self.select_session()
+
+    def refresh_progress(self):
+        rows = statistics_rows(self.db, self.name) if self.past_sessions else []
+        self.empty_stats.setVisible(not rows)
+        self.statistics.setVisible(bool(rows))
+        if self.pages.currentIndex() == self.STATISTICS:
+            self.statistics.set_results(rows)
+        self.progress.setVisible(bool(rows))
+        if rows:
+            totals = summarize(rows)
+            loss, n = totals["loss"]
+            mean = f"{loss:.1f} cp" if n else "—"
+            self.progress.setText(f"Mean decision loss   {mean}   ·   {n} measured   ·   "
+                                  f"{totals['pending']} pending   ·   {totals['skipped']} skipped")
 
     def select_session(self):
         selected = self.sessions.currentData()
@@ -499,12 +602,20 @@ class Home(QWidget):
         if accepted:
             self.prepare_positions()
 
+    def show_preparation(self):
+        visible = self.sample.isHidden() and (
+            self.preparation is not None or self.pages.currentIndex() in (self.HOME, self.NEW_SESSION)
+        )
+        self.prepare.setVisible(visible)
+        self.preparation_label.setVisible(visible)
+
     def pause_preparation(self):
         if self.preparation:
             worker, self.preparation = self.preparation, None
             worker.stop()
             self.prepare.setText("Resume screening")
             self.preparation_label.setText("Paused. Completed positions are saved.")
+            self.show_preparation()
 
     def prepare_positions(self):
         if self.preparation:
@@ -529,6 +640,7 @@ class Home(QWidget):
         self.prepare.setText("Pause screening")
         self.preparation_label.setText("Preparing positions…")
         self.preparation = EngineTask(self.path, settings, batch)
+        self.show_preparation()
         self.preparation.progress.connect(self.screen_progress)
         self.preparation.finished.connect(self.screen_finished)
         self.preparation.start()
@@ -542,6 +654,7 @@ class Home(QWidget):
             self.preparation_label.setText(self.preparation.message)
             self.preparation = None
             self.prepare.setText("Prepare more")
+            self.show_preparation()
             self.refresh()
 
     def paste_pgn(self):
@@ -639,7 +752,7 @@ class Home(QWidget):
 
     def set_syncing(self, busy):
         for widget in (self.sidebar, self.dates_box, self.paste, self.sample, self.prepare,
-                       self.sessions, self.resume, self.presets, self.recent,
+                       self.sessions, self.resume, self.presets, self.recent, self.train,
                        self.cancel, self.pages.widget(self.NEW_SESSION), self.pages.widget(self.HISTORY)):
             widget.setEnabled(not busy)
         self.sync_button.setText("Cancel" if busy else "Sync")
@@ -676,7 +789,9 @@ class Home(QWidget):
         self.change_player()
         self.opening.setCurrentText(opening)
         self.message.setText(result)
-        if self.pool and result.startswith("Sync complete."):
+        if not result.startswith(("Sync complete.", "Cancelled.")):
+            self.sync_button.setText("Retry sync")
+        elif self.pool and result.startswith("Sync complete."):
             self.prepare_positions()
 
     def start_training(self, latest=False, *, previous=None):
