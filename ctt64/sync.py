@@ -46,6 +46,9 @@ def initialize(db: sqlite3.Connection):
             first_seen_utc TEXT
         );
         CREATE TABLE IF NOT EXISTS selection (id INTEGER PRIMARY KEY, player TEXT NOT NULL);
+        CREATE TABLE IF NOT EXISTS player_preferences (
+            player TEXT PRIMARY KEY, dark_mode INTEGER NOT NULL
+        );
         CREATE TABLE IF NOT EXISTS engine_options (id INTEGER PRIMARY KEY, settings TEXT);
         CREATE TABLE IF NOT EXISTS engines (binary TEXT PRIMARY KEY, version TEXT);
         CREATE TABLE IF NOT EXISTS searches (

@@ -4,7 +4,6 @@ import sqlite3
 import time
 
 import chess.pgn
-import chess.svg
 from PySide6.QtCore import QTimer, Signal
 from PySide6.QtPrintSupport import QPrintPreviewDialog, QPrinter
 from PySide6.QtWidgets import (
@@ -13,6 +12,7 @@ from PySide6.QtWidgets import (
     QVBoxLayout, QWidget,
 )
 
+from .appearance import board_svg
 from .board import MoveBoard
 from .decision import context, game_heading, load, play, position, save, submit_exam, validate
 from .engine import EngineTask, options
@@ -475,7 +475,7 @@ class Training(QWidget):
             self.displayed = game.board()
             for move in moves[:ply]:
                 self.displayed.push(move)
-            self.board.load(chess.svg.board(self.displayed, orientation=self.current.turn).encode())
+            self.board.load(board_svg(self.displayed, self.current.turn))
             self.side = "White" if self.displayed.turn else "Black"
             self.update_clock(self.elapsed)
 

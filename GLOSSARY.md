@@ -8,7 +8,7 @@ The player whose decisions are being practised. Their color determines board ori
 
 **Game collection**
 
-The games, sessions and flags associated with a Chess.com username or the separate `local pgn` collection.
+The games, sessions, flags and preferences for a selected player, including separate local PGN and demo collections.
 
 **Position**
 
@@ -67,6 +67,10 @@ Sampling from screened game decisions according to category weights. Unfilled al
 
 A saved selection of game decisions with common training settings. Each game and each position may appear at most once.
 
+**Quick practice**
+
+A starting preset with one untimed position and immediate feedback. The player can continue after review. Both Quick practice and Exam offer customization.
+
 **Attempt**
 
 The record of one selected game decision within a session, including its answer, thinking time and status. An attempt can be a draft, submitted, skipped or cancelled.
@@ -83,11 +87,11 @@ A player-specific annotation shared across occurrences of the same position. Fav
 
 **Candidate**
 
-A proposed first move, optionally accompanied by a reason and one or more continuation lines.
+A proposed first move, optionally accompanied by a reason and one or more continuation lines. Candidate rank records the player's preference. Engine rank records Stockfish's ordering.
 
 **Final decision**
 
-The single candidate selected as the submitted answer. Only this candidate contributes to session performance metrics.
+The submitted first choice. Ranked answers use candidate one. Older answers retain their recorded final selection. Existing decision and continuation metrics evaluate this choice.
 
 **Continuation**
 
@@ -96,6 +100,14 @@ An entered sequence of moves beginning with the opponent's reply to a candidate.
 **Reply**
 
 A move by the opponent within a continuation. The first reply is the opponent's immediate response to the candidate.
+
+**Branch**
+
+A different continuation from a shared move sequence. Written lines and branches are two views of the same draft.
+
+**Strict calculation**
+
+Notation entry with the starting board fixed and no visual replay before correction. Interactive calculation allows recording moves on the board.
 
 **Draft**
 
@@ -142,6 +154,10 @@ The centipawn loss of the move played in the original game relative to the engin
 The signed difference between the final candidate score and the original move score. Positive values indicate improvement.
 
 `final candidate score − original move score`
+
+**Candidate generation loss** measures how much the best considered move trails the engine's best move. **Ranking loss** measures how much the final decision trails the best considered move. See [candidate metrics](doc/METRICS.md#candidate-generation-and-ranking).
+
+**Evaluation delta** is the signed difference between two lines at the same ply. The reference is best play. Each line has its own resulting position.
 
 **Mover loss**
 

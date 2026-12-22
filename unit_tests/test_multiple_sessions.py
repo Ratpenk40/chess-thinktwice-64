@@ -2,7 +2,8 @@ import sqlite3
 import unittest
 from unittest.mock import Mock, patch
 
-from PySide6.QtWidgets import QApplication, QMessageBox
+from PySide6.QtGui import QPalette
+from PySide6.QtWidgets import QApplication, QCheckBox, QLabel, QMessageBox, QPushButton
 
 from ctt64.__main__ import Home
 from ctt64.decision import load, save
@@ -24,6 +25,76 @@ class MultipleSessionTests(unittest.TestCase):
         with patch("ctt64.sync.fetch", side_effect=[[JAN], games, [JAN], games]):
             for player in ("alice", "bob"):
                 sync(self.db, player, *ALL, Mock(), lambda: False)
+
+    def test_dark_mode_follows_player_across_reopen(self):
+        home = Home(self.db, ":memory:")
+        toggle = next((box for box in home.findChildren(QCheckBox) if box.text() == "Dark mode"), None)
+        self.assertIsNotNone(toggle)
+        home.player.setCurrentText("alice")
+        toggle.setChecked(True)
+        dark = home.palette().color(QPalette.Window)
+        home.player.setCurrentText("bob")
+        toggle.setChecked(False)
+        light = home.palette().color(QPalette.Window)
+        self.assertLess(dark.lightness(), light.lightness())
+        home.close()
+
+        reopened = Home(self.db, ":memory:")
+        self.addCleanup(reopened.close)
+        self.assertEqual(reopened.name, "bob")
+        self.assertEqual(reopened.palette().color(QPalette.Window), light)
+        reopened.player.setCurrentText(" ALICE ")
+        self.assertEqual(reopened.palette().color(QPalette.Window), dark)
+
+    def test_theme_switch_keeps_page_text_readable(self):
+        home = Home(self.db, ":memory:")
+        self.addCleanup(home.close)
+        home.show()
+        for dark in (True, False, True):
+            home.dark_mode.setChecked(dark)
+            self.app.processEvents()
+            background = home.palette().color(QPalette.Window)
+            title = home.heading.palette().color(QPalette.WindowText)
+            self.assertGreater(abs(title.lightness() - background.lightness()), 120)
+
+    def test_sidebar_keeps_drafts_separate_from_new_session_and_history(self):
+        draft = start_session(self.db, [(1, 2)], "Shared", 3600, 2)
+        finished = start_session(self.db, [(2, 2)], "Untimed", 0, 0)
+        save(self.db, finished, [], 12, "skipped")
+        home = Home(self.db, ":memory:")
+        self.addCleanup(home.close)
+        home.show()
+        buttons = {button.text(): button for button in home.findChildren(QPushButton)}
+        self.assertIn("New session", buttons)
+        self.assertTrue(home.cancel.isVisible())
+        buttons["New session"].click()
+        self.assertTrue(home.setup.isVisible())
+        self.assertTrue(home.setup.isEnabled())
+        self.assertEqual(home.train.text(), "Train")
+        self.assertFalse(home.cancel.isVisible())
+        buttons["History"].click()
+        self.assertTrue(home.history.isVisible())
+        self.assertEqual(home.history.currentData(), finished)
+        self.assertFalse(home.setup.isVisible())
+        home.player.setCurrentText("bob")
+        self.assertFalse(home.latest.isEnabled())
+        home.player.setCurrentText("alice")
+        buttons["Home"].click()
+        self.assertEqual(home.draft, draft)
+        self.assertTrue(home.cancel.isVisible())
+        self.assertEqual(load(self.db, draft)[2], "draft")
+
+    def test_home_explains_when_date_filters_block_sync(self):
+        home = Home(self.db, ":memory:")
+        self.addCleanup(home.close)
+        home.show()
+        home.first.setText("2025-06-02")
+        home.last.setText("2025-06-01")
+        self.assertFalse(home.sync_button.isEnabled())
+        self.assertTrue(any("earliest first" in label.text()
+                            for label in home.findChildren(QLabel) if label.isVisible()))
+        home.last.clear()
+        self.assertTrue(home.sync_button.isEnabled())
 
     def test_new_session_keeps_previous_exam_and_position(self):
         home = Home(self.db, ":memory:")

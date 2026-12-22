@@ -1,0 +1,50 @@
+# Chess ThinkTwice 64 interaction design
+
+The player should be able to start thinking about chess before learning how to configure Stockfish. Keep the board prominent and the next action visible. Preserve existing saved answers and keep engine feedback hidden until submission.
+
+## Navigation and appearance
+
+Keep the active player visible in the sidebar. Offer Home, New session, History, Statistics and Settings outside training. A player can choose a saved collection or enter a Chess.com name. Update drafts, history, progress and preferences together. Keep local PGN and demo collections distinct from online accounts.
+
+Use a dark charcoal surface with green accents and a warm board, or light surfaces with blue accents and a cool board. Provide a light/dark switch. Pair color with labels, visible focus, selection marks and keyboard access. Hide the sidebar during calculation. There is no separate focus mode.
+
+## First visit and Home
+
+1. Lead with “Would you play the same move again?” Offer username and Sync, Paste PGN and Try a sample position.
+2. After import, show game count, a direct way to start Quick practice and any background progress. Explain an empty pool in terms of the active filters. Offer explicit actions to include early moves, train without screening or change filters.
+3. On return, emphasize resuming the last draft. Show the session, progress and clock, plus access to other drafts. Provide New session, recent reviews and a small progress summary.
+4. Expose Stockfish setup and advanced limits in Settings. Explain what is being prepared and let players pause, resume or request more. A missing engine must leave unrestricted practice available.
+
+## Session setup
+
+Show Quick practice and Exam with their effective position count, clock and feedback. Each has a visible Customize action. Keep dates, opening, phases, skipped moves, Review later, selection and evaluation bounds together. Explain any screening requirement next to its control. Display the eligible count and keep the player's exclusions intact.
+
+## Training
+
+Keep the board and answer editor side by side when space permits. Show the side to move, position index, clock, preceding moves and matchup. Mark answered and blank positions in the exam navigator. Offer Save and exit, print and paper timing where applicable. Confirm submission with the answered and skipped counts.
+
+- **Input.** Allow SAN entry and automatic board recording. The first board move creates the candidate and later moves extend its line. Show the active line, Undo and Done. Turning recording off restores the starting board without removing text.
+- **View.** Show as branches switches the same answer between written lines and a tree. Preserve ranks, comments, reasons, incomplete text and the active line. Keep invalid text editable in the written view. Draw only legal prefixes. Switching views never submits, changes rank or resets time.
+- **Exploration.** Selecting a node in interactive mode replays to that position. A different move there forks the line. For example, after recording g4 b5 g5, select g4 and play Rc8 to keep both replies. Reusing a shared prefix must never silently replace another comment or continuation.
+- **Ranking.** Give candidates and opponent replies an explicit order using drag or arrow controls. Mark candidate one as the decision. Moving a candidate moves its entire subtree and notes. Browsing the tree leaves ranks unchanged.
+- **Limits.** Up to five candidates, three complete continuation paths per candidate and ten plies including the candidate. Collapse inactive branches and show board previews only for the selection. Explain a limit before accepting another move and preserve the draft. Existing longer answers remain accessible.
+- **Strict calculation.** Keep both answer views available as notation. Suppress movable pieces, board previews, replay and comparison until feedback unlocks.
+
+## Correction and statistics
+
+Open **Overview** with the original move, final decision, engine choice, rank comparison and notes. Show pending or failed analysis with a retry action. **Branches** overlays the player's moves, best play and original game with individual visibility controls and distinct labels. **Compare** allows two independently selected lines with linked stepping, stopping at available moves. Keep correction read-only.
+
+Under **Analysis details**, retain the table, complete FEN copy and selectable plots. Offer Evaluation and Delta first, Heatmap for detail. Toggle the entered variation, candidate plus best play, best play and original game independently. Changing variation updates the corresponding candidate line. Clicking a point selects its line and ply. A move tick steps the board along the selected line. Keep the same ply where available and show when a line ends. The [metric definitions](METRICS.md) govern all scores.
+
+Statistics should answer where the player improves, which openings and phases remain hard, whether good moves were considered but ranked poorly, how accurately replies were anticipated and how results vary with thinking time and repeat encounters.
+
+## Local design references
+
+The preview files are optional, untracked examples. The behavior above remains usable without them.
+
+| Area | Files under `previews/` |
+|---|---|
+| Appearance | `01-modern.png`, `02-minimal.png` |
+| Training and comparison | `06-branches.png`, `08-compare.png` |
+| Correction | `correction/01-overview.png`, `correction/02-branches.png`, `correction/03-compare.png` |
+| Plot interactions | `correction/plots/balance.html` (Waterfall remains exploratory) |

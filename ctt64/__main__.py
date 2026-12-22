@@ -6,10 +6,12 @@ from pathlib import Path
 
 from PySide6.QtCore import QStandardPaths, QThread, Signal
 from PySide6.QtWidgets import (
-    QApplication, QCheckBox, QComboBox, QDialog, QDialogButtonBox, QFormLayout, QHBoxLayout,
-    QLabel, QLineEdit, QMessageBox, QPlainTextEdit, QPushButton, QSpinBox, QVBoxLayout, QWidget,
+    QApplication, QButtonGroup, QCheckBox, QComboBox, QDialog, QDialogButtonBox, QFormLayout,
+    QFrame, QHBoxLayout, QLabel, QLineEdit, QMessageBox, QPlainTextEdit, QPushButton, QSpinBox,
+    QStackedWidget, QVBoxLayout, QWidget,
 )
 
+from .appearance import apply_theme
 from .engine import options, screening
 from .review import history
 from .screen import DEFAULT_BOUNDS, Screen, filter_pool
@@ -51,6 +53,8 @@ def date_range(first: str, last: str, local_pgn=False) -> tuple[int, int]:
 
 
 class Home(QWidget):
+    HOME, NEW_SESSION, HISTORY = range(3)
+
     def __init__(self, db, path):
         super().__init__()
         self.db = db
@@ -60,12 +64,19 @@ class Home(QWidget):
         self.bounds = DEFAULT_BOUNDS
         self.closing = False
         self.setWindowTitle("Chess ThinkTwice 64")
-        self.setMinimumWidth(480)
-        layout = QVBoxLayout(self)
-        self.filters = QWidget()
-        form = QFormLayout(self.filters)
-        layout.addWidget(self.filters)
+        root = QHBoxLayout(self)
+        root.setContentsMargins(0, 0, 0, 0)
+        self.sidebar = QFrame()
+        self.sidebar.setObjectName("sidebar")
+        root.addWidget(self.sidebar)
+        menu = QVBoxLayout(self.sidebar)
+        menu.setContentsMargins(18, 24, 18, 24)
+        menu.addWidget(QLabel("ThinkTwice 64", objectName="brand"))
+        menu.addSpacing(24)
+        menu.addWidget(QLabel("Player"))
         self.player = QComboBox()
+        self.player.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
+        self.player.setMinimumContentsLength(19)
         self.player.setEditable(True)
         self.player.setCompleter(None)
         self.player.setInsertPolicy(QComboBox.NoInsert)
@@ -75,20 +86,85 @@ class Home(QWidget):
         selected = db.execute("SELECT player FROM selection").fetchone()
         if selected:
             self.player.setCurrentText(selected[0])
+        menu.addWidget(self.player)
+        menu.addSpacing(20)
+        self.navigation = QButtonGroup(self)
+        self.pages = QStackedWidget()
+        for name in ("Home", "New session", "History"):
+            button = QPushButton(name, checkable=True)
+            menu.addWidget(button)
+            self.navigation.addButton(button, self.pages.addWidget(QWidget()))
+        self.navigation.button(self.HOME).setChecked(True)
+        self.navigation.idClicked.connect(self.pages.setCurrentIndex)
+        menu.addStretch()
+        settings_button = QPushButton("Settings")
+        settings_button.clicked.connect(self.configure)
+        menu.addWidget(settings_button)
+        self.dark_mode = QCheckBox("Dark mode")
+        menu.addWidget(self.dark_mode)
+        self.dark_mode.toggled.connect(self.set_theme)
+
+        layout = QVBoxLayout()
+        layout.setContentsMargins(24, 22, 30, 22)
+        root.addLayout(layout, 1)
+        self.heading = QLabel("Home", objectName="heading")
+        layout.addWidget(self.heading)
+        self.library = QLabel()
+        layout.addWidget(self.library)
+        layout.addSpacing(12)
+        self.dates_box = QWidget()
+        period = QVBoxLayout(self.dates_box)
+        period.setContentsMargins(0, 0, 0, 0)
+        dates = QHBoxLayout()
+        period.addLayout(dates)
+        self.first = QLineEdit(placeholderText="YYYY-MM-DD or earliest")
+        self.last = QLineEdit(placeholderText="YYYY-MM-DD or latest")
+        dates.addWidget(QLabel("From"))
+        dates.addWidget(self.first)
+        dates.addWidget(QLabel("Through"))
+        dates.addWidget(self.last)
+        self.date_error = QLabel("Use YYYY-MM-DD dates, earliest first.")
+        period.addWidget(self.date_error)
+        layout.addWidget(self.dates_box)
+        layout.addWidget(self.pages)
+        self.message = QLabel()
+        self.message.setWordWrap(True)
+        layout.addWidget(self.message)
+        home = QVBoxLayout(self.pages.widget(self.HOME))
+        home.setContentsMargins(0, 8, 0, 0)
         source = QHBoxLayout()
-        source.addWidget(self.player, 1)
-        paste = QPushButton("Paste PGN…")
-        paste.clicked.connect(self.paste_pgn)
-        source.addWidget(paste)
-        form.addRow("Player", source)
+        self.sync_button = QPushButton("Sync")
+        self.sync_button.clicked.connect(self.start_sync)
+        self.paste = QPushButton("Paste PGN…")
+        self.paste.clicked.connect(self.paste_pgn)
+        source.addWidget(self.sync_button)
+        source.addWidget(self.paste)
+        home.addLayout(source)
+        home.addSpacing(18)
+        self.continue_label = QLabel("Continue training", objectName="section")
+        home.addWidget(self.continue_label)
         self.draft = None
         self.sessions = QComboBox()
         self.sessions.currentIndexChanged.connect(self.select_session)
-        form.addRow("Session", self.sessions)
-        self.first = QLineEdit(placeholderText="YYYY-MM-DD or earliest")
-        self.last = QLineEdit(placeholderText="YYYY-MM-DD or latest")
-        form.addRow("From", self.first)
-        form.addRow("Through", self.last)
+        home.addWidget(self.sessions)
+        actions = QHBoxLayout()
+        home.addLayout(actions)
+        self.resume = QPushButton("Resume session", objectName="primary")
+        self.resume.clicked.connect(self.start_training)
+        self.cancel = QPushButton("Cancel session")
+        self.cancel.clicked.connect(self.cancel_session)
+        actions.addWidget(self.resume)
+        actions.addWidget(self.cancel)
+        self.create = QPushButton("Set up a session", objectName="primary")
+        self.create.clicked.connect(self.navigation.button(self.NEW_SESSION).click)
+        home.addWidget(self.create)
+        home.addStretch()
+
+        session = QVBoxLayout(self.pages.widget(self.NEW_SESSION))
+        session.setContentsMargins(0, 8, 0, 0)
+        form = QFormLayout()
+        form.setContentsMargins(0, 0, 0, 0)
+        session.addLayout(form)
         self.opening = QComboBox()
         self.opening.setEditable(True)
         self.opening.setCompleter(None)
@@ -117,7 +193,8 @@ class Home(QWidget):
         form.addRow(self.engine_button)
         self.setup = QWidget()
         settings = QFormLayout(self.setup)
-        layout.addWidget(self.setup)
+        settings.setContentsMargins(0, 8, 0, 0)
+        session.addWidget(self.setup)
         self.size_input = QSpinBox()
         self.size_input.setRange(0, 2147483647)
         self.size_input.setValue(6)
@@ -142,27 +219,30 @@ class Home(QWidget):
         self.mode.currentTextChanged.connect(self.set_budget)
         for field in [self.size_input, *self.duration]:
             field.valueChanged.connect(self.check_settings)
-        self.history = QComboBox()
-        layout.addWidget(self.history)
         self.count = QLabel()
-        self.message = QLabel()
-        self.message.setWordWrap(True)
-        layout.addWidget(self.count)
-        layout.addWidget(self.message)
+        self.count.setWordWrap(True)
+        session.addWidget(self.count)
+        self.train = QPushButton("Train", objectName="primary")
+        self.train.clicked.connect(self.start_training)
+        session.addWidget(self.train)
+        session.addStretch()
+
+        past = QVBoxLayout(self.pages.widget(self.HISTORY))
+        past.setContentsMargins(0, 8, 0, 0)
+        self.history = QComboBox()
+        past.addWidget(self.history)
+        self.empty_history = QLabel("Finished and cancelled sessions will appear here.")
+        past.addWidget(self.empty_history)
         buttons = QHBoxLayout()
-        layout.addLayout(buttons)
-        self.sync_button = QPushButton("Sync")
-        self.train = QPushButton("Train")
-        self.cancel = QPushButton("Cancel session")
-        self.cancel.clicked.connect(self.cancel_session)
-        self.latest = QPushButton("Review session")
+        past.addLayout(buttons)
+        self.latest = QPushButton("Review session", objectName="primary")
         self.summary = QPushButton("Summary")
         self.summary.clicked.connect(lambda: history(self, self.db, self.history.currentData()))
-        for button in (self.sync_button, self.train, self.cancel, self.latest, self.summary):
-            buttons.addWidget(button)
-        self.sync_button.clicked.connect(self.start_sync)
-        self.train.clicked.connect(self.start_training)
+        buttons.addWidget(self.latest)
+        buttons.addWidget(self.summary)
+        past.addStretch()
         self.latest.clicked.connect(lambda: self.start_training(True))
+        self.pages.currentChanged.connect(self.change_page)
         self.player.currentTextChanged.connect(self.change_player)
         self.first.textChanged.connect(self.refresh)
         self.last.textChanged.connect(self.refresh)
@@ -170,9 +250,23 @@ class Home(QWidget):
         self.skip.valueChanged.connect(self.refresh)
         self.change_player()
 
+    def change_page(self, page):
+        self.heading.setText(self.navigation.button(page).text())
+        self.message.clear()
+        self.dates_box.setVisible(page != self.HISTORY)
+        if page == self.NEW_SESSION:
+            self.sessions.setCurrentIndex(self.sessions.count() - 1)
+        elif page == self.HOME and not self.draft:
+            self.sessions.setCurrentIndex(0)
+
     def change_player(self):
         self.name = self.player.currentText().strip().casefold()
         self.message.clear()
+        preference = self.db.execute("SELECT dark_mode FROM player_preferences WHERE player=?",
+                                     (self.name,)).fetchone()
+        dark = bool(preference[0]) if preference else True
+        if not self.styleSheet() or self.dark_mode.isChecked() != dark:
+            self.set_theme(dark, save=False)
         self.opening.blockSignals(True)
         self.opening.clear()
         self.opening.addItem("")
@@ -181,6 +275,21 @@ class Home(QWidget):
             self.opening.addItem(row[0])
         self.opening.blockSignals(False)
         self.update_attempt()
+
+    def set_theme(self, dark, save=True):
+        if save:
+            try:
+                with self.db:
+                    self.db.execute("""
+                        INSERT INTO player_preferences(player, dark_mode) VALUES (?, ?)
+                        ON CONFLICT(player) DO UPDATE SET dark_mode=excluded.dark_mode
+                    """, (self.name, dark))
+            except sqlite3.Error as error:
+                self.message.setText(f"Could not save appearance: {error}")
+        self.dark_mode.blockSignals(True)
+        self.dark_mode.setChecked(dark)
+        self.dark_mode.blockSignals(False)
+        apply_theme(self, dark)
 
     def update_attempt(self, preferred_first=None):
         self.history.clear()
@@ -206,8 +315,17 @@ class Home(QWidget):
                 state = "Cancelled" if cancelled else "Complete"
                 self.history.addItem(f"History · {label} · {state}", first)
         self.sessions.addItem("New session")
+        if self.pages.currentIndex() == self.NEW_SESSION:
+            selected = self.sessions.count() - 1
         self.sessions.setCurrentIndex(selected)
         self.sessions.blockSignals(False)
+        games, = self.db.execute("SELECT count(*) FROM games WHERE player=?", (self.name,)).fetchone()
+        drafts = self.sessions.count() - 1
+        self.library.setText(f"Games  {games}     ·     Drafts  {drafts}     ·     Past sessions  {self.history.count()}"
+                             if games else "Enter a Chess.com username to sync games or paste a PGN on Home.")
+        self.continue_label.setVisible(bool(drafts))
+        self.sessions.setVisible(bool(drafts))
+        self.empty_history.setVisible(not self.history.count())
         self.history.setVisible(bool(self.history.count()))
         self.latest.setEnabled(bool(self.history.count()))
         self.summary.setEnabled(self.latest.isEnabled())
@@ -226,6 +344,8 @@ class Home(QWidget):
             self.set_budget(mode, seconds)
             self.feedback.setCurrentIndex(delayed)
         self.cancel.setVisible(bool(self.draft))
+        self.resume.setVisible(bool(self.draft))
+        self.create.setVisible(not self.draft)
         self.cancel.setEnabled(bool(self.draft))
         self.setup.setEnabled(not self.draft)
         self.train.setText("Resume session" if self.draft else "Train")
@@ -324,6 +444,7 @@ class Home(QWidget):
                     self.source += f" · {self.bounds[0]/100:g} to {self.bounds[1]/100:g} pawns"
         except (ValueError, OverflowError, OSError):
             self.dates = None
+        self.date_error.setVisible(not self.dates)
         self.sync_button.setEnabled(bool(self.name and self.name != LOCAL_PGN and self.dates))
         self.check_settings()
 
@@ -337,7 +458,7 @@ class Home(QWidget):
         elif not valid:
             self.count.setText("Choose a positive position count and timed duration.")
         elif not self.dates:
-            self.count.setText("Use YYYY-MM-DD dates, earliest first.")
+            self.count.clear()
         elif self.pool and not self.games and (self.weights or self.bounds):
             self.count.setText(self.source + "\nOpen Stockfish and selection to screen positions or adjust filters.")
         else:
@@ -351,6 +472,12 @@ class Home(QWidget):
         except sqlite3.Error as error:
             QMessageBox.warning(self, "Chess ThinkTwice 64", f"Could not save player: {error}")
 
+    def set_syncing(self, busy):
+        for widget in (self.sidebar, self.dates_box, self.paste, self.sessions, self.resume, self.create,
+                       self.cancel, self.pages.widget(self.NEW_SESSION), self.pages.widget(self.HISTORY)):
+            widget.setEnabled(not busy)
+        self.sync_button.setText("Cancel" if busy else "Sync")
+
     def start_sync(self):
         if self.worker:
             self.worker.requestInterruption()
@@ -358,14 +485,7 @@ class Home(QWidget):
             self.message.setText("Stopping after the current request…")
             return
         self.remember_player()
-        self.filters.setEnabled(False)
-        self.setup.setEnabled(False)
-        self.history.setEnabled(False)
-        self.train.setEnabled(False)
-        self.cancel.setEnabled(False)
-        self.latest.setEnabled(False)
-        self.summary.setEnabled(False)
-        self.sync_button.setText("Cancel")
+        self.set_syncing(True)
         self.worker = ImportThread(self.path, self.name, self.dates)
         self.worker.progress.connect(self.message.setText)
         self.worker.finished.connect(self.finish_sync)
@@ -377,9 +497,7 @@ class Home(QWidget):
         if self.closing:
             self.close()
             return
-        self.filters.setEnabled(True)
-        self.history.setEnabled(True)
-        self.sync_button.setText("Sync")
+        self.set_syncing(False)
         opening = self.opening.currentText()
         self.player.blockSignals(True)
         if self.player.findText(self.name) < 0 and self.db.execute(
@@ -432,6 +550,8 @@ class Home(QWidget):
         self.hide()
 
     def return_home(self):
+        if self.pages.currentIndex() == self.NEW_SESSION:
+            self.navigation.button(self.HOME).click()
         self.update_attempt(self.training.attempts[0])
         self.show()
 
@@ -446,6 +566,7 @@ class Home(QWidget):
 
 if __name__ == "__main__":
     app = QApplication(sys.argv)
+    app.setStyle("Fusion")
     app.setApplicationName("ctt64")
     folder = Path(QStandardPaths.writableLocation(QStandardPaths.AppLocalDataLocation))
     try:

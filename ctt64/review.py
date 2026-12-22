@@ -5,7 +5,6 @@ import os
 import time
 
 import chess.pgn
-import chess.svg
 from PySide6.QtCore import QStandardPaths, Qt
 from PySide6.QtGui import QShortcut
 from PySide6.QtSvgWidgets import QSvgWidget
@@ -14,6 +13,7 @@ from PySide6.QtWidgets import (
     QPushButton, QTableWidget, QTableWidgetItem, QTabWidget, QToolButton, QVBoxLayout, QWidget,
 )
 
+from .appearance import board_svg
 from .decision import load
 from .engine import comparison_preview, saved_comparison
 from .metrics import decision_metrics, numeric, score_text, summary_from_metrics, time_text
@@ -410,7 +410,7 @@ class Comparison(QDialog):
         self.previous.setEnabled(ply > 0)
         self.next.setEnabled(ply < length)
         self.location.setText(f"{name}   {ply}/{length}")
-        self.board.load(chess.svg.board(chess.Board(fen), orientation=self.color, lastmove=move).encode())
+        self.board.load(board_svg(chess.Board(fen), self.color, lastmove=move))
         # Only the first engine variation has its own independently scored graph.
         self.cursor.set_visible(rank in (None, 0))
         self.cursor.set_xdata([ply, ply])

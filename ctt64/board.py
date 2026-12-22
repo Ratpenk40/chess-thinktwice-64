@@ -3,6 +3,8 @@ from PySide6.QtCore import Qt, Signal
 from PySide6.QtSvgWidgets import QSvgWidget
 from PySide6.QtWidgets import QApplication, QInputDialog
 
+from .appearance import board_svg
+
 
 class MoveBoard(QSvgWidget):
     played = Signal(str)
@@ -20,7 +22,7 @@ class MoveBoard(QSvgWidget):
         self.position = board
         self.source = None
         self.floating.hide()
-        self.load(chess.svg.board(board, orientation=self.original.turn).encode())
+        self.load(board_svg(board, self.original.turn))
         # Derive the coordinate margin from the SVG's view box.
         width = self.renderer().viewBoxF().width()
         self.cell = self.width() * chess.svg.SQUARE_SIZE / width
@@ -41,8 +43,7 @@ class MoveBoard(QSvgWidget):
         elif self.position.color_at(square) == self.position.turn:
             self.source = square
             self.pressed = event.position()
-            self.load(chess.svg.board(self.position, orientation=self.original.turn,
-                                      fill={square: "#ebcd55"}).encode())
+            self.load(board_svg(self.position, self.original.turn, fill={square: "#ebcd55"}))
 
     def mouseMoveEvent(self, event):
         if self.source is None or not event.buttons() & Qt.LeftButton:
@@ -52,7 +53,7 @@ class MoveBoard(QSvgWidget):
                 return
             preview = self.position.copy(stack=False)
             piece = preview.remove_piece_at(self.source)
-            self.load(chess.svg.board(preview, orientation=self.original.turn).encode())
+            self.load(board_svg(preview, self.original.turn))
             self.floating.setFixedSize(round(self.cell), round(self.cell))
             self.floating.load(chess.svg.piece(piece).encode())
             self.floating.show()
