@@ -69,9 +69,11 @@ class Candidate(QGroupBox):
 class Training(QWidget):
     closed = Signal()
     navigate = Signal(int)
+    practice_again = Signal()
 
-    def __init__(self, db, attempt):
+    def __init__(self, db, attempt, *, sample=False):
         super().__init__()
+        self.sample = sample
         self.db = db
         self.attempt = attempt
         self.background = None
@@ -88,6 +90,7 @@ class Training(QWidget):
         self.attempts = [row[0] for row in rows]
         self.index = self.attempts.index(attempt)
         self.exam = self.delayed == 2
+        self.quick = status == "draft" and len(rows) == 1 and self.mode == "Untimed" and not self.delayed
         self.prior = sum(row[1] for row in rows[:self.index])
         if self.exam:
             self.prior += sum(row[1] for row in rows[self.index + 1:])
@@ -491,6 +494,13 @@ class Training(QWidget):
         controls.addWidget(copy_pgn)
         self.review.addLayout(controls)
 
+        if self.sample:
+            self.review.addWidget(QLabel("This sample is discarded when you leave."))
+            back = QPushButton("Back to Home")
+            back.clicked.connect(self.close)
+            self.actions.addWidget(back)
+            return
+
         flags = QHBoxLayout()
         flags.addWidget(QLabel("Decision flags"))
         self.key = position_key(self.current)
@@ -506,6 +516,10 @@ class Training(QWidget):
         analysis = QPushButton("Compare with Stockfish")
         analysis.clicked.connect(lambda: compare(self, self.db, self.attempt))
         self.actions.addWidget(analysis)
+        if self.quick:
+            again = QPushButton("Practice again")
+            again.clicked.connect(self.practice_again.emit)
+            self.actions.addWidget(again)
         if self.index + 1 < len(self.attempts):
             next_button = QPushButton("Next position")
             next_button.clicked.connect(lambda: self.go_to(self.index + 1))

@@ -6,10 +6,12 @@ from pathlib import Path
 from PySide6.QtCore import QCoreApplication, QStandardPaths, QTimer
 from PySide6.QtWidgets import (
     QCheckBox, QComboBox, QDialog, QDialogButtonBox, QDoubleSpinBox, QFileDialog,
-    QFormLayout, QHBoxLayout, QLabel, QLineEdit, QMessageBox, QPushButton, QSpinBox, QVBoxLayout,
+    QFormLayout, QHBoxLayout, QLabel, QLineEdit, QMessageBox, QPushButton, QSpinBox, QTabWidget,
+    QVBoxLayout, QWidget,
 )
 
-from .engine import EngineTask, default_engine, options, screening
+from .engine import EngineTask, default_engine, options, screening, stockfish_path
+from .install import InstallThread
 from .metrics import numeric
 from .sessions import CATEGORIES
 
@@ -63,6 +65,25 @@ def run_engine(parent, db, targets, attempt=None, deadline=None):
         QMessageBox.information(parent, "Stockfish", task.message)
 
 
+def comparison_running():
+    return any(task.attempt and task.isRunning()
+               for task in QCoreApplication.instance().findChildren(EngineTask))
+
+
+def preparation_batch(pool, scores, limit):
+    # Cover distinct games first so a batch can supply a full session.
+    first, rest = [], []
+    for game, moves in pool.items():
+        pending = [(game, ply) for ply, _ in moves if (game, ply) not in scores]
+        if pending:
+            first.append(random.choice(pending))
+            pending.remove(first[-1])
+            rest.extend(pending)
+    random.shuffle(first)
+    random.shuffle(rest)
+    return first[:limit] + rest[:max(0, limit - len(first))]
+
+
 def filter_pool(games, scores, weights, bounds):
     filtered, labels = {}, {}
     for game, moves in games.items():
@@ -85,7 +106,13 @@ class Screen(QDialog):
         super().__init__(home)
         self.home = home
         self.setWindowTitle("Stockfish and selection")
-        layout = QVBoxLayout(self)
+        outer = QVBoxLayout(self)
+        self.tabs = QTabWidget()
+        outer.addWidget(self.tabs)
+        engine, selection = QWidget(), QWidget()
+        self.tabs.addTab(engine, "Stockfish")
+        self.tabs.addTab(selection, "Position selection")
+        layout = QVBoxLayout(engine)
         form = QFormLayout()
         layout.addLayout(form)
         current = options(home.db)
@@ -103,6 +130,13 @@ class Screen(QDialog):
         source.addWidget(browse)
         source.addWidget(default)
         form.addRow("Stockfish", source)
+        self.installer = None
+        self.install = QPushButton("Install Stockfish 19 for Windows x64")
+        self.install.clicked.connect(self.install_engine)
+        self.install_status = QLabel("Downloads the official release. Choose OK to save your settings.")
+        self.install_status.setWordWrap(True)
+        form.addRow(self.install)
+        form.addRow(self.install_status)
         self.fields = {}
         for key, label, maximum in [
             ("screen", "Screening depth", 128), ("correction", "Decision depth", 128),
@@ -121,14 +155,17 @@ class Screen(QDialog):
         form.addRow(self.precompute)
         self.batch = QSpinBox()
         self.batch.setRange(1, 1000000)
-        self.batch.setValue(50)
+        self.batch.setValue(current.get("batch", 50))
+        self.batch.valueChanged.connect(self.update_batch)
         form.addRow("Positions per batch", self.batch)
         screen = QPushButton("Save engine settings and screen next batch")
         screen.clicked.connect(self.screen)
         layout.addWidget(screen)
         layout.addWidget(QLabel("Screening uses the current player, date, opening, phase and review filters."))
         self.status = QLabel()
-        layout.addWidget(self.status)
+        outer.addWidget(self.status)
+        layout = QVBoxLayout(selection)
+        layout.addWidget(QLabel("Stratified selection and evaluation limits require screened positions."))
         self.strategy = QComboBox()
         self.strategy.addItems(["Random", "Stratified"])
         self.strategy.setCurrentIndex(int(bool(home.weights)))
@@ -168,14 +205,39 @@ class Screen(QDialog):
             field.setEnabled(bool(home.weights))
             self.strategy.currentIndexChanged.connect(lambda index, box=field: box.setEnabled(bool(index)))
         layout.addLayout(weights)
+        layout.addStretch()
         buttons = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
         buttons.accepted.connect(self.accept)
         buttons.rejected.connect(self.reject)
-        layout.addWidget(buttons)
+        outer.addWidget(buttons)
         self.path.textChanged.connect(self.update_batch)
         for field in self.fields.values():
             field.valueChanged.connect(self.update_batch)
         self.update_batch()
+
+    def install_engine(self):
+        self.install.setEnabled(False)
+        self.install_status.setText("Downloading and verifying Stockfish…")
+        self.installer = InstallThread(stockfish_path())
+        self.installer.finished.connect(self.installed)
+        self.installer.start()
+
+    def installed(self):
+        self.install.setEnabled(True)
+        if self.installer.error:
+            self.install_status.setText(self.installer.error)
+        else:
+            self.path.setText(str(self.installer.target))
+            self.install_status.setText("Stockfish is ready. Choose OK to save your settings.")
+
+    def done(self, result):
+        if self.installer and self.installer.isRunning():
+            self.installer.requestInterruption()
+            app = QCoreApplication.instance()
+            self.installer.setParent(app)
+            self.installer.finished.connect(self.installer.deleteLater)
+            app.aboutToQuit.connect(self.installer.wait)
+        super().done(result)
 
     def set_weights(self, only):
         self.strategy.setCurrentText("Stratified")
@@ -192,6 +254,7 @@ class Screen(QDialog):
         self.settings = {key: field.value() for key, field in self.fields.items()}
         self.settings["path"] = self.path.text().strip() or default_engine()
         self.settings["precompute"] = self.precompute.isChecked()
+        self.settings["batch"] = self.batch.value()
         scores = screening(self.home.db, self.settings, self.home.name)
         pool = [(game, ply) for game, moves in self.home.pool.items() for ply, key in moves]
         self.pending = [item for item in pool if item not in scores]
@@ -203,6 +266,9 @@ class Screen(QDialog):
                                  (json.dumps(self.settings),))
 
     def screen(self):
+        if comparison_running():
+            self.status.setText("A comparison is running. Try screening again when it finishes.")
+            return
         if not self.pending:
             self.status.setText("No matching positions left to screen.")
             return
@@ -212,12 +278,17 @@ class Screen(QDialog):
         self.update_batch()
 
     def accept(self):
+        if self.installer and self.installer.isRunning():
+            self.install_status.setText("Wait for installation to finish or choose Cancel.")
+            return
         weights = {name: field.value() for name, field in self.weights.items()}
         low, high = [round(field.value() * 100) for field in self.bounds]
         if self.range.isChecked() and low > high:
+            self.tabs.setCurrentIndex(1)
             self.status.setText("The lower evaluation must not exceed the upper evaluation.")
             return
         if self.strategy.currentIndex() and not any(weights.values()):
+            self.tabs.setCurrentIndex(1)
             self.status.setText("Set at least one positive weight.")
             return
         self.save_engine()

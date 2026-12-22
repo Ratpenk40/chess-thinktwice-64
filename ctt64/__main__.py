@@ -5,6 +5,7 @@ from datetime import date, datetime, time, timedelta, timezone
 from pathlib import Path
 
 from PySide6.QtCore import QStandardPaths, QThread, Signal
+from PySide6.QtGui import QPixmap
 from PySide6.QtWidgets import (
     QApplication, QButtonGroup, QCheckBox, QComboBox, QDialog, QDialogButtonBox, QFormLayout,
     QFrame, QHBoxLayout, QLabel, QLineEdit, QMessageBox, QPlainTextEdit, QPushButton, QSpinBox,
@@ -12,10 +13,10 @@ from PySide6.QtWidgets import (
 )
 
 from .appearance import apply_theme
-from .engine import options, screening
+from .engine import EngineTask, options, screening
 from .review import history
-from .screen import DEFAULT_BOUNDS, Screen, filter_pool
-from .sessions import CATEGORIES, LOCAL_PGN, MODES, PHASES, draw, eligible, start_session
+from .screen import DEFAULT_BOUNDS, Screen, comparison_running, filter_pool, preparation_batch
+from .sessions import CATEGORIES, LOCAL_PGN, MODES, PHASES, clock_text, draw, eligible, start_session
 from .sync import import_pgn, initialize, sync
 from .training import Training
 
@@ -60,6 +61,7 @@ class Home(QWidget):
         self.db = db
         self.path = path
         self.worker = None
+        self.preparation = None
         self.weights = dict.fromkeys(CATEGORIES, 1)
         self.bounds = DEFAULT_BOUNDS
         self.closing = False
@@ -71,7 +73,12 @@ class Home(QWidget):
         root.addWidget(self.sidebar)
         menu = QVBoxLayout(self.sidebar)
         menu.setContentsMargins(18, 24, 18, 24)
-        menu.addWidget(QLabel("ThinkTwice 64", objectName="brand"))
+        logo = QPixmap(str(Path(__file__).with_name("CTT64-Neon-Circuit.png")))
+        logo.setDevicePixelRatio(3)
+        brand = QLabel(objectName="brand")
+        brand.setAccessibleName("Chess ThinkTwice 64")
+        brand.setPixmap(logo)
+        menu.addWidget(brand)
         menu.addSpacing(24)
         menu.addWidget(QLabel("Player"))
         self.player = QComboBox()
@@ -130,6 +137,14 @@ class Home(QWidget):
         self.message = QLabel()
         self.message.setWordWrap(True)
         layout.addWidget(self.message)
+        progress = QHBoxLayout()
+        self.preparation_label = QLabel()
+        self.preparation_label.setWordWrap(True)
+        self.prepare = QPushButton("Prepare positions")
+        self.prepare.clicked.connect(self.prepare_positions)
+        progress.addWidget(self.preparation_label, 1)
+        progress.addWidget(self.prepare)
+        layout.addLayout(progress)
         home = QVBoxLayout(self.pages.widget(self.HOME))
         home.setContentsMargins(0, 8, 0, 0)
         source = QHBoxLayout()
@@ -140,6 +155,9 @@ class Home(QWidget):
         source.addWidget(self.sync_button)
         source.addWidget(self.paste)
         home.addLayout(source)
+        self.sample = QPushButton("Try a sample position", objectName="primary")
+        self.sample.clicked.connect(self.try_sample)
+        home.addWidget(self.sample)
         home.addSpacing(18)
         self.continue_label = QLabel("Continue training", objectName="section")
         home.addWidget(self.continue_label)
@@ -147,6 +165,8 @@ class Home(QWidget):
         self.sessions = QComboBox()
         self.sessions.currentIndexChanged.connect(self.select_session)
         home.addWidget(self.sessions)
+        self.draft_info = QLabel()
+        home.addWidget(self.draft_info)
         actions = QHBoxLayout()
         home.addLayout(actions)
         self.resume = QPushButton("Resume session", objectName="primary")
@@ -155,9 +175,27 @@ class Home(QWidget):
         self.cancel.clicked.connect(self.cancel_session)
         actions.addWidget(self.resume)
         actions.addWidget(self.cancel)
-        self.create = QPushButton("Set up a session", objectName="primary")
-        self.create.clicked.connect(self.navigation.button(self.NEW_SESSION).click)
-        home.addWidget(self.create)
+        self.presets = QWidget()
+        choices = QHBoxLayout(self.presets)
+        choices.setContentsMargins(0, 12, 0, 12)
+        for name, details in (
+            ("Quick practice", "1 position · Untimed\nImmediate feedback"),
+            ("Exam", "6 positions · 120 min shared\nOne submission"),
+        ):
+            column = QVBoxLayout()
+            choices.addLayout(column, 1)
+            start = QPushButton(name)
+            start.clicked.connect(lambda checked, preset=name: self.choose_preset(preset, start=True))
+            column.addWidget(start)
+            column.addWidget(QLabel(details))
+            customize = QPushButton("Customize")
+            customize.setAccessibleName("Customize " + name)
+            customize.clicked.connect(lambda checked, preset=name: self.choose_preset(preset))
+            column.addWidget(customize)
+        home.addWidget(self.presets)
+        self.recent = QPushButton()
+        self.recent.clicked.connect(self.review_recent)
+        home.addWidget(self.recent)
         home.addStretch()
 
         session = QVBoxLayout(self.pages.widget(self.NEW_SESSION))
@@ -176,8 +214,13 @@ class Home(QWidget):
         self.skip = QSpinBox()
         self.skip.setRange(0, 9999)
         self.skip.setValue(10)
-        form.addRow("Skip full moves", self.skip)
-        form.addRow(QLabel("Set skip to 0 to include early opening moves."))
+        opening_moves = QHBoxLayout()
+        opening_moves.addWidget(self.skip)
+        include = QPushButton("Include early moves")
+        include.clicked.connect(lambda: self.skip.setValue(0))
+        self.skip.valueChanged.connect(lambda value: include.setEnabled(value > 0))
+        opening_moves.addWidget(include)
+        form.addRow("Skip full moves", opening_moves)
         phases = QHBoxLayout()
         self.phases = [QCheckBox(name) for name in PHASES]
         for box in self.phases:
@@ -190,7 +233,12 @@ class Home(QWidget):
         form.addRow(self.review)
         self.engine_button = QPushButton("Stockfish and selection…")
         self.engine_button.clicked.connect(self.configure)
-        form.addRow(self.engine_button)
+        choices = QHBoxLayout()
+        choices.addWidget(self.engine_button)
+        unrestricted = QPushButton("Unrestricted random")
+        unrestricted.clicked.connect(self.unrestricted)
+        choices.addWidget(unrestricted)
+        form.addRow(choices)
         self.setup = QWidget()
         settings = QFormLayout(self.setup)
         settings.setContentsMargins(0, 8, 0, 0)
@@ -250,8 +298,46 @@ class Home(QWidget):
         self.skip.valueChanged.connect(self.refresh)
         self.change_player()
 
+    def choose_preset(self, name, start=False, previous=None):
+        self.navigation.button(self.NEW_SESSION).click()
+        exam = name == "Exam"
+        self.size_input.setValue(6 if exam else 1)
+        self.mode.setCurrentText("Shared" if exam else "Untimed")
+        self.set_budget(self.mode.currentText(), 7200 if exam else 0)
+        self.feedback.setCurrentIndex(2 if exam else 0)
+        self.weights = dict.fromkeys(CATEGORIES, 1) if exam else None
+        self.bounds = DEFAULT_BOUNDS if exam else None
+        self.refresh()
+        if start and self.train.isEnabled():
+            self.start_training(previous=previous)
+
+    def practice_again(self):
+        previous = self.training.key
+        self.training.close()
+        self.choose_preset("Quick practice", start=True, previous=previous)
+
+    def review_recent(self):
+        self.history.setCurrentIndex(0)
+        self.start_training(True)
+
+    def try_sample(self):
+        # Discard the entire sample on exit, including flags and answers.
+        sample = sqlite3.connect(":memory:")
+        initialize(sample)
+        import_pgn(sample, '[White "You"]\n[Black "Sample"]\n\n'
+                   '1. e4 c5 2. Nf3 d6 3. d4 cxd4 4. Nxd4 Nf6 5. Nc3 a6 6. Be3 e5 '
+                   '7. Nb3 Be6 8. f3 Be7 9. Qd2 O-O 10. O-O-O Nbd7 11. Nd5 Nxd5 12. exd5 *', False)
+        attempt = start_session(sample, [(1, 20)], "Untimed", 0, 0, {"sample": True})
+        self.training = Training(sample, attempt, sample=True)
+        self.training.closed.connect(sample.close)
+        self.training.closed.connect(self.show)
+        self.training.show()
+        self.hide()
+
     def change_page(self, page):
         self.heading.setText(self.navigation.button(page).text())
+        if page == self.HOME and not self.sample.isHidden():
+            self.heading.setText("Would you play the same move again?")
         self.message.clear()
         self.dates_box.setVisible(page != self.HISTORY)
         if page == self.NEW_SESSION:
@@ -260,6 +346,9 @@ class Home(QWidget):
             self.sessions.setCurrentIndex(0)
 
     def change_player(self):
+        self.pause_preparation()
+        self.preparation_label.clear()
+        self.prepare.setText("Prepare positions")
         self.name = self.player.currentText().strip().casefold()
         self.message.clear()
         preference = self.db.execute("SELECT dark_mode FROM player_preferences WHERE player=?",
@@ -321,12 +410,19 @@ class Home(QWidget):
         self.sessions.blockSignals(False)
         games, = self.db.execute("SELECT count(*) FROM games WHERE player=?", (self.name,)).fetchone()
         drafts = self.sessions.count() - 1
+        self.sample.setVisible(not games)
+        self.prepare.setVisible(bool(games))
+        self.presets.setVisible(bool(games))
+        if self.pages.currentIndex() == self.HOME:
+            self.heading.setText("Home" if games else "Would you play the same move again?")
         self.library.setText(f"Games  {games}     ·     Drafts  {drafts}     ·     Past sessions  {self.history.count()}"
                              if games else "Enter a Chess.com username to sync games or paste a PGN on Home.")
         self.continue_label.setVisible(bool(drafts))
         self.sessions.setVisible(bool(drafts))
         self.empty_history.setVisible(not self.history.count())
         self.history.setVisible(bool(self.history.count()))
+        self.recent.setVisible(bool(self.history.count()))
+        self.recent.setText(self.history.itemText(0).replace("History ·", "Review latest ·"))
         self.latest.setEnabled(bool(self.history.count()))
         self.summary.setEnabled(self.latest.isEnabled())
         self.refresh()
@@ -345,7 +441,17 @@ class Home(QWidget):
             self.feedback.setCurrentIndex(delayed)
         self.cancel.setVisible(bool(self.draft))
         self.resume.setVisible(bool(self.draft))
-        self.create.setVisible(not self.draft)
+        self.draft_info.setVisible(bool(self.draft))
+        if self.draft:
+            rows = self.db.execute("""
+                SELECT id, thinking_seconds FROM timed_attempts
+                WHERE session_id=(SELECT session_id FROM attempts WHERE id=?) ORDER BY id
+            """, (self.draft,)).fetchall()
+            index = next(i for i, row in enumerate(rows) if row[0] == self.draft)
+            elapsed = rows[index][1]
+            prior = sum(row[1] or 0 for row in rows if row[0] != self.draft)
+            clock = clock_text(mode, seconds, prior, elapsed) if elapsed is not None else "Time unknown"
+            self.draft_info.setText(f"Position {index + 1} of {count}   ·   {mode}   {clock}")
         self.cancel.setEnabled(bool(self.draft))
         self.setup.setEnabled(not self.draft)
         self.train.setText("Resume session" if self.draft else "Train")
@@ -379,11 +485,65 @@ class Home(QWidget):
             field.setValue(value)
         self.check_settings()
 
+    def unrestricted(self):
+        self.weights = self.bounds = None
+        self.refresh()
+
     def configure(self):
+        self.pause_preparation()
         dialog = Screen(self)
-        dialog.exec()
+        if self.sender() is self.engine_button:
+            dialog.tabs.setCurrentIndex(1)
+        accepted = dialog.exec()
         dialog.deleteLater()
         self.refresh()
+        if accepted:
+            self.prepare_positions()
+
+    def pause_preparation(self):
+        if self.preparation:
+            worker, self.preparation = self.preparation, None
+            worker.stop()
+            self.prepare.setText("Resume screening")
+            self.preparation_label.setText("Paused. Completed positions are saved.")
+
+    def prepare_positions(self):
+        if self.preparation:
+            self.pause_preparation()
+            self.refresh()
+            return
+        settings = options(self.db)
+        if not self.pool:
+            self.preparation_label.setText("No matches. Try including early moves in New session.")
+            return
+        if not settings["path"] or str(self.path) == ":memory:":
+            self.preparation_label.setText("Choose Stockfish in Settings or use unrestricted practice.")
+            return
+        if comparison_running():
+            self.preparation_label.setText("A comparison is running. Try preparing again when it finishes.")
+            return
+        scores = screening(self.db, settings, self.name)
+        batch = preparation_batch(self.pool, scores, settings.get("batch", 50))
+        if not batch:
+            self.preparation_label.setText("All matching positions are ready.")
+            return
+        self.prepare.setText("Pause screening")
+        self.preparation_label.setText("Preparing positions…")
+        self.preparation = EngineTask(self.path, settings, batch)
+        self.preparation.progress.connect(self.screen_progress)
+        self.preparation.finished.connect(self.screen_finished)
+        self.preparation.start()
+
+    def screen_progress(self, text):
+        if self.preparation is not None and self.sender() is self.preparation:
+            self.preparation_label.setText(text)
+
+    def screen_finished(self):
+        if self.preparation is not None and self.sender() is self.preparation:
+            self.preparation_label.setText(self.preparation.message)
+            self.preparation = None
+            self.prepare.setText("Prepare more")
+            self.refresh()
 
     def paste_pgn(self):
         dialog = QDialog(self)
@@ -417,6 +577,8 @@ class Home(QWidget):
             self.remember_player()
             result = "Game added." if added else "Game already imported. Saved side unchanged."
             self.message.setText(result + " Set Skip full moves to 0 for short games.")
+            if added:
+                self.prepare_positions()
             break
         dialog.deleteLater()
 
@@ -459,11 +621,15 @@ class Home(QWidget):
             self.count.setText("Choose a positive position count and timed duration.")
         elif not self.dates:
             self.count.clear()
-        elif self.pool and not self.games and (self.weights or self.bounds):
-            self.count.setText(self.source + "\nOpen Stockfish and selection to screen positions or adjust filters.")
+        elif not self.pool:
+            tip = "Include early moves or adjust filters." if self.skip.value() else "Check dates, opening, phases and Review later."
+            self.count.setText("No eligible games. " + tip)
+        elif not self.games:
+            self.count.setText(self.source + "\nNo matches. Prepare positions or choose Unrestricted random.")
         else:
-            self.count.setText(self.source + "\n" + (f"{len(self.games)} eligible games" if self.games else
-                               "No eligible games. Sync, screen or adjust the filters."))
+            games = len(self.games)
+            label = "game" if games == 1 else "games"
+            self.count.setText(f"{self.source}\n{games} eligible {label} · One position per game")
 
     def remember_player(self):
         try:
@@ -473,7 +639,8 @@ class Home(QWidget):
             QMessageBox.warning(self, "Chess ThinkTwice 64", f"Could not save player: {error}")
 
     def set_syncing(self, busy):
-        for widget in (self.sidebar, self.dates_box, self.paste, self.sessions, self.resume, self.create,
+        for widget in (self.sidebar, self.dates_box, self.paste, self.sample, self.prepare,
+                       self.sessions, self.resume, self.presets, self.recent,
                        self.cancel, self.pages.widget(self.NEW_SESSION), self.pages.widget(self.HISTORY)):
             widget.setEnabled(not busy)
         self.sync_button.setText("Cancel" if busy else "Sync")
@@ -485,6 +652,7 @@ class Home(QWidget):
             self.message.setText("Stopping after the current request…")
             return
         self.remember_player()
+        self.pause_preparation()
         self.set_syncing(True)
         self.worker = ImportThread(self.path, self.name, self.dates)
         self.worker.progress.connect(self.message.setText)
@@ -509,8 +677,10 @@ class Home(QWidget):
         self.change_player()
         self.opening.setCurrentText(opening)
         self.message.setText(result)
+        if self.pool and result.startswith("Sync complete."):
+            self.prepare_positions()
 
-    def start_training(self, latest=False):
+    def start_training(self, latest=False, *, previous=None):
         self.remember_player()
         try:
             if latest:
@@ -519,11 +689,21 @@ class Home(QWidget):
                 attempt = self.draft
             else:
                 count = self.size_input.value()
-                selected = draw(self.games, count, labels=self.labels, weights=self.weights)
+                games = self.games
+                if previous:
+                    others = {game: [(ply, key) for ply, key in moves if key != previous]
+                              for game, moves in games.items()}
+                    if any(others.values()):
+                        games = others
+                selected = draw(games, count, labels=self.labels, weights=self.weights)
                 if len(selected) < count:
+                    clock = self.mode.currentText()
+                    if clock != "Untimed":
+                        clock += " " + clock_text(clock, self.seconds, 0, 0)
                     answer = QMessageBox.question(self, "Shorter session",
-                        f"Found {len(selected)} distinct positions from different games. "
-                        "Start with these? Choose No to change filters.",
+                        f"Found {len(selected)} of {count} positions from distinct games.\n"
+                        f"{clock} · {self.feedback.currentText()}\n\n"
+                        "Start this shorter session? Choose No to change filters.",
                         QMessageBox.Yes | QMessageBox.No, QMessageBox.No)
                     if answer != QMessageBox.Yes:
                         return
@@ -543,9 +723,11 @@ class Home(QWidget):
             self.message.setText(f"Could not open training: {error}")
 
     def open_attempt(self, attempt):
+        self.pause_preparation()
         self.training = Training(self.db, attempt)
         self.training.closed.connect(self.return_home)
         self.training.navigate.connect(self.open_attempt)
+        self.training.practice_again.connect(self.practice_again)
         self.training.show()
         self.hide()
 
@@ -556,6 +738,7 @@ class Home(QWidget):
         self.show()
 
     def closeEvent(self, event):
+        self.pause_preparation()
         if self.worker:
             self.closing = True
             self.start_sync()

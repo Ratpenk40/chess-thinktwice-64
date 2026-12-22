@@ -25,7 +25,6 @@ def apply_theme(home: QWidget, dark: bool):
     home.setPalette(palette)
     home.setStyleSheet("""
         QFrame#sidebar { background: palette(base); }
-        QLabel#brand { font-size: 20px; font-weight: bold; }
         QLabel#heading { font-size: 26px; font-weight: bold; }
         QLabel#section { font-size: 17px; font-weight: bold; }
         QComboBox, QSpinBox, QLineEdit { min-height: 26px; }

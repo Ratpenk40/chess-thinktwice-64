@@ -15,9 +15,13 @@ from .metrics import decision_metrics, loss, player_score
 from .sessions import category
 
 
-def default_engine():
+def stockfish_path():
     folder = Path(QStandardPaths.writableLocation(QStandardPaths.AppLocalDataLocation))
-    executable = folder / "engines" / "sf_19" / "stockfish-windows-x86-64-universal.exe"
+    return folder / "engines" / "sf_19" / "stockfish-windows-x86-64-universal.exe"
+
+
+def default_engine():
+    executable = stockfish_path()
     return str(executable) if executable.is_file() else ""
 
 
