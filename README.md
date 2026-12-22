@@ -60,23 +60,44 @@ for the submitted answer. There is no need to screen your games again.
 3. Choose any combination of opening, middlegame and endgame. The phase
    filter estimates endgames from material and treats moves through 15
    as the opening unless the endgame rule applies.
-4. Set the number of positions, clock and feedback schedule. Click **Train**.
-   The app draws randomly from eligible moves, using each game and each
-   position at most once. If the draw falls short, you can accept the
+4. Open **Stockfish and selection** and screen a batch. The default is
+   **Stratified** with equal category weights and an inclusive range of
+   **−3 to +3 pawns**. To practise without screening, select **Random**
+   and uncheck **Restrict evaluation**. Click **OK**.
+5. Set the number of positions, clock and feedback schedule. Click **Train**.
+   The app draws from eligible moves, using each game and each
+   position at most once per session, even if the same position occurs
+   in multiple games or screening categories. If the draw falls short, you can accept the
    shorter session or go back and adjust the filters.
-5. Check the game date and opponent above the board. Use the dropdown
+6. Check the game date, players and ratings above the board. The board and
+   printed exam show the training player first. Ratings come from the
+   game's saved PGN. A dash means the rating was unavailable. Use the dropdown
    below it to see up to three preceding full moves. The board stops
    immediately before the player's move.
-6. Type your move in standard algebraic notation or click **Record** beside
+7. Type your move in standard algebraic notation or click **Record** beside
    a reply row and play the moves on the board. Optionally add a reason,
    alternative candidates and independent reply lines with comments.
    Mark your final decision and click **Submit**, or use **Skip**. In
    Exam mode, submit all positions together.
 
+### Paste a game
+
+Click **Paste PGN**, paste one standard game from the normal starting
+position, choose **White** or **Black** and click **Import game**.
+The app selects **local pgn** in the player list. This collection has its
+own games, sessions and flags. Import works offline. Switch back to a
+Chess.com username to return to that player's history.
+
+Training follows the main line for the side selected at import. Repeating
+the same players, date and moves keeps the original game and side.
+Clear the date filters to include games without a full date. Set **Skip
+full moves** to 0 for short games. The same screening settings apply to
+both sources. For a single game, choose one position.
+
 ### Exam mode
 
-Choose **Exam (edit until submission)** under **Feedback** before starting
-a session. Use **Previous**, **Next** or the position list to move between
+**Exam (edit until submission)** is the default under **Feedback**.
+Use **Previous**, **Next** or the position list to move between
 the six positions. This also works with a custom count. You can leave a
 line unfinished and come back to edit it. **Resume session** returns to
 the last position you viewed. The shared clock covers all visits, while
@@ -86,6 +107,24 @@ Click **Finish exam** to validate every answer. Fix any errors at the
 indicated position. The confirmation shows how many answers will be
 submitted and how many blank positions will be skipped. Confirming locks
 all answers and clocks together and unlocks review.
+
+### Solve on paper
+
+1. Click **Print exam** below the board. Use the preview's printer button
+   to print or choose **Microsoft Print to PDF**. Each page shows two
+   positions and the session number. Close the board to pause.
+2. Record your moves, notes and time spent on each position in minutes
+   and seconds. Use the time for that position alone.
+3. Later, choose the matching number under **Session** and click
+   **Resume session**. Set **Exam timing** to **Enter times from paper**.
+4. Enter each position's moves and time. You can close, reopen and edit
+   the exam until you confirm **Finish exam**.
+
+Paper timing applies to the whole exam and can be enabled before printing
+or after resuming. Only the times you enter count towards the total.
+Zero means unknown and appears as a dash. Switching back to **Live clock**
+restores the separately saved live times. Neither mode counts time while
+the app is closed automatically.
 
 ### Record moves on the board
 
@@ -112,6 +151,12 @@ Mate scores have no numeric value. Stratified weights change the mix of
 positions. A zero weight removes that group. If a group runs out, remaining
 slots go to other positive-weight groups. See [sampling rules](doc/ENGINE.md).
 
+Use **Blunders only** to practise positions where your original move lost
+at least 2 pawns compared with the best move at screening depth. **Missed
+opportunity** covers losses from 1 to under 2 pawns. The evaluation range
+filters the starting position independently. **Equal weights** restores
+the full mix. The saved screening category appears in review.
+
 ## Clocks and resume
 
 The default is six positions sharing two hours. **Shared** carries unused
@@ -119,10 +164,18 @@ time and overtime forward. **Per position** starts each decision with the
 chosen duration (20 minutes by default). **Untimed** shows elapsed time.
 You can keep typing and submit in overtime, shown as `+MM:SS`.
 
-Close the board to pause. Choose the same player and **Resume session** to
+Close the board to pause. Under **Session**, select **New session** to
+start another exam while keeping existing drafts. Each player can have
+multiple unfinished sessions, with one board active at a time.
+Choose a session by number and date and click **Resume session** to
 continue the first unfinished decision (the last viewed position in an exam)
 with the saved draft and clock.
 Time spent reviewing or away from the board does not count.
+
+The board and worksheet show how many other sessions for the same player
+have already presented this position. Reopening a board or going back to
+edit an answer does not add another encounter. A position selected for an
+exam but never opened in the app does not count.
 
 To start over, close the board and click **Cancel session** beside **Resume
 session**. Confirm to end the session permanently. Saved answers and unfinished
@@ -158,10 +211,19 @@ Progress shows the line number and the current half-move within that line.
 or the length of your longest entered variation, whichever is longer. It
 stops sooner if the game ends.
 
-Choose an entered line to compare it
-with best play after your candidate, best play from the start and the
-original game. Click a graph point or table row to update the board and
-copy its FEN. The chart uses the training player's perspective. Mate scores
+**Engine lines** shows Stockfish's best move and up to three alternatives
+from the starting position. Each row shows its starting evaluation in
+pawns and up to eight half-moves. **Your move** and **Played in game**
+identify first moves that match your final answer and the original game.
+Click a move to see it on the board. Use the left and right arrows to step
+through that line or **Start** to return to the decision. A reduced
+**Correction lines** setting or fewer legal moves can limit the list.
+
+Choose an entered line to compare it with best play after your candidate,
+best play from the start and the original game. Exploring another engine
+line keeps these graph paths unchanged. Click a graph point or a row in
+**Move details** to update the board and copy its FEN.
+The chart uses the training player's perspective. Mate scores
 break the numeric line. Mover losses use two scores at the same parent
 position, so they can differ from adjacent chart values.
 
@@ -189,8 +251,13 @@ search results and comparison paths with positions, scores and losses.
 Partial reports are marked incomplete. Completed comparisons retain their
 metrics and the underlying data for future reports.
 
-The first launch
-after upgrading indexes existing games and keeps each prior imported-game
+New sessions retain the requested and actual counts, the filters and,
+when screening was used, each selected position's score and category.
+Each submitted, skipped or cancelled answer records its finish time in UTC.
+Older entries without this information remain unchanged. Autosave keeps
+the latest draft for each position. It does not keep a log of every edit.
+
+The first launch after upgrading indexes existing games and keeps each prior imported-game
 exercise as an untimed, single-position session. The original
 fixed example is now a test. Its old answer stays in the database and
 doesn't appear under any Chess.com player.

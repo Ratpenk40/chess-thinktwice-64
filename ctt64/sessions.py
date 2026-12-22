@@ -1,5 +1,6 @@
 import json
 import random
+import sys
 
 import chess
 
@@ -7,14 +8,15 @@ from .metrics import loss, numeric
 
 
 PHASES = ("Opening", "Middlegame", "Endgame")
+LOCAL_PGN = "local pgn"
 MODES = ("Shared", "Per position", "Untimed")
-CATEGORIES = ("Missed opportunity", "Difficult defence", "Critical decision", "Several options", "Other")
+CATEGORIES = ("Blunder", "Missed opportunity", "Difficult defence", "Critical decision", "Several options", "Other")
 
 
 def category(best, second, actual):
     missed = loss(best, actual)
     if missed is not None and missed >= 100:
-        return "Missed opportunity"
+        return "Blunder" if missed >= 200 else "Missed opportunity"
     if not numeric(best) or not numeric(second):
         return "Other"
     gap = best - second
@@ -25,6 +27,19 @@ def category(best, second, actual):
 
 def position_key(board: chess.Board) -> str:
     return board.fen(en_passant="legal").rsplit(" ", 2)[0]
+
+
+def encounter_text(db, player, session, board):
+    # Older attempts can have an answer or elapsed time but no first-seen timestamp.
+    count, = db.execute("""
+        SELECT count(DISTINCT session_id) FROM attempts
+        JOIN positions USING (game_id, ply) JOIN games ON games.id=attempts.game_id
+        WHERE player=? AND session_id!=? AND position_key=?
+          AND (first_seen_utc IS NOT NULL OR elapsed>0 OR status='submitted')
+    """, (player, session, position_key(board))).fetchone()
+    if not count:
+        return "First encounter"
+    return f"Seen in {count} other session" + ("s" if count > 1 else "")
 
 
 def phase(board: chess.Board) -> str:
@@ -48,11 +63,13 @@ def index_game(db, game_id, game, black):
 
 
 def eligible(db, player, start, stop, opening, skip, phases=PHASES, review=False):
+    # Undated PGNs belong only in searches without a date filter.
+    require_date = player == LOCAL_PGN and (start, stop) != (-sys.maxsize, sys.maxsize)
     rows = db.execute("""
         SELECT game_id, ply, position_key, phase FROM positions JOIN games ON games.id=game_id
         WHERE player=? AND end_time>=? AND end_time<? AND instr(lower(opening), lower(?))
-        AND ply >= 2 * ?
-    """, (player, start, stop, opening.strip(), skip))
+        AND ply >= 2 * ? AND (NOT ? OR end_time != 0)
+    """, (player, start, stop, opening.strip(), skip, require_date))
     flags = set(db.execute("SELECT position_key, flag FROM flags WHERE player=?", (player,)))
     games = {}
     for game_id, ply, key, stage in rows:

@@ -1,3 +1,4 @@
+import hashlib
 import io
 import json
 import re
@@ -11,7 +12,8 @@ from urllib.request import Request, urlopen
 
 import chess.pgn
 
-from .sessions import index_game
+from .metrics import loss
+from .sessions import LOCAL_PGN, category, index_game
 
 
 def initialize(db: sqlite3.Connection):
@@ -27,7 +29,7 @@ def initialize(db: sqlite3.Connection):
         );
         CREATE TABLE IF NOT EXISTS sessions (
             id INTEGER PRIMARY KEY, count INTEGER, mode TEXT, seconds INTEGER, delayed INTEGER,
-            started TEXT, settings TEXT, current_attempt INTEGER
+            started TEXT, settings TEXT, current_attempt INTEGER, paper INTEGER NOT NULL DEFAULT 0
         );
         CREATE TABLE IF NOT EXISTS positions (
             game_id INTEGER REFERENCES games, ply INTEGER, position_key TEXT, phase TEXT,
@@ -40,7 +42,8 @@ def initialize(db: sqlite3.Connection):
             id INTEGER PRIMARY KEY, game_id INTEGER NOT NULL REFERENCES games,
             session_id INTEGER REFERENCES sessions,
             ply INTEGER NOT NULL, candidates TEXT DEFAULT '[]',
-            elapsed REAL DEFAULT 0, status TEXT DEFAULT 'draft'
+            elapsed REAL DEFAULT 0, status TEXT DEFAULT 'draft', finished_utc TEXT, paper_seconds INTEGER,
+            first_seen_utc TEXT
         );
         CREATE TABLE IF NOT EXISTS selection (id INTEGER PRIMARY KEY, player TEXT NOT NULL);
         CREATE TABLE IF NOT EXISTS engine_options (id INTEGER PRIMARY KEY, settings TEXT);
@@ -50,7 +53,7 @@ def initialize(db: sqlite3.Connection):
             PRIMARY KEY(profile, game_id, ply, path, forced)
         );
         CREATE TABLE IF NOT EXISTS screened (
-            profile TEXT, game_id INTEGER, ply INTEGER, score, category TEXT,
+            profile TEXT, game_id INTEGER, ply INTEGER, score, category TEXT, original_loss INTEGER,
             PRIMARY KEY(profile, game_id, ply)
         );
         CREATE TABLE IF NOT EXISTS reports (
@@ -58,12 +61,31 @@ def initialize(db: sqlite3.Connection):
             complete INTEGER NOT NULL DEFAULT 1, updated_utc TEXT
         );
     """)
+    if "original_loss" not in {row[1] for row in db.execute("PRAGMA table_info(screened)")}:
+        with db:
+            db.execute("BEGIN")
+            db.execute("ALTER TABLE screened ADD COLUMN original_loss INTEGER")
+            # Screening forced only the game move. Without a forced search, an
+            # old missed opportunity must have been the second of two ranked moves.
+            for row, best, text in db.execute("""
+                SELECT s.rowid, s.score, (
+                    SELECT lines FROM searches
+                    WHERE profile=s.profile AND game_id=s.game_id AND ply=s.ply AND path=''
+                    ORDER BY forced DESC LIMIT 1
+                ) FROM screened s WHERE category='Missed opportunity'
+            """):
+                if text:
+                    played = json.loads(text)[-1]["score"]
+                    db.execute("UPDATE screened SET original_loss=?, category=? WHERE rowid=?",
+                               (loss(best, played), category(best, None, played), row))
     if "complete" not in {row[1] for row in db.execute("PRAGMA table_info(reports)")}:
         with db:
             db.execute("BEGIN")
             db.execute("ALTER TABLE reports ADD COLUMN complete INTEGER NOT NULL DEFAULT 1")
             db.execute("ALTER TABLE reports ADD COLUMN updated_utc TEXT")
     session_columns = {row[1] for row in db.execute("PRAGMA table_info(sessions)")}
+    if "paper" not in session_columns:
+        db.execute("ALTER TABLE sessions ADD COLUMN paper INTEGER NOT NULL DEFAULT 0")
     if "current_attempt" not in session_columns:
         db.execute("ALTER TABLE sessions ADD COLUMN current_attempt INTEGER")
     if "started" not in session_columns:
@@ -71,7 +93,14 @@ def initialize(db: sqlite3.Connection):
             db.execute("BEGIN")
             db.execute("ALTER TABLE sessions ADD COLUMN started TEXT")
             db.execute("ALTER TABLE sessions ADD COLUMN settings TEXT")
-    if "session_id" not in {row[1] for row in db.execute("PRAGMA table_info(attempts)")}:
+    attempt_columns = {row[1] for row in db.execute("PRAGMA table_info(attempts)")}
+    if "first_seen_utc" not in attempt_columns:
+        db.execute("ALTER TABLE attempts ADD COLUMN first_seen_utc TEXT")
+    if "paper_seconds" not in attempt_columns:
+        db.execute("ALTER TABLE attempts ADD COLUMN paper_seconds INTEGER")
+    if "finished_utc" not in attempt_columns:
+        db.execute("ALTER TABLE attempts ADD COLUMN finished_utc TEXT")
+    if "session_id" not in attempt_columns:
         # Upgrade the existing single-position exercises without rewriting answers.
         with db:
             db.execute("BEGIN")
@@ -81,6 +110,11 @@ def initialize(db: sqlite3.Connection):
             db.execute("UPDATE attempts SET session_id=id")
             for game_id, pgn, black in db.execute("SELECT id, pgn, black FROM games"):
                 index_game(db, game_id, chess.pgn.read_game(io.StringIO(pgn)), black)
+    db.execute("""
+        CREATE VIEW IF NOT EXISTS timed_attempts AS
+        SELECT attempts.*, CASE WHEN paper THEN paper_seconds ELSE elapsed END AS thinking_seconds
+        FROM attempts JOIN sessions ON sessions.id=session_id
+    """)
 
 
 def fetch(url: str, key: str) -> list:
@@ -90,6 +124,59 @@ def fetch(url: str, key: str) -> list:
     if not isinstance(data, dict) or not isinstance(data.get(key), list):
         raise ValueError("Unexpected archive format")
     return data[key]
+
+
+def opening_name(game, eco=""):
+    code = game.headers.get("ECO", "")
+    name = game.headers.get("Opening")
+    if not name:
+        link = game.headers.get("ECOUrl") or eco or ""
+        name = unquote(urlsplit(link).path.rstrip("/").split("/")[-1]).replace("-", " ")
+    return f"{code} {name}".strip() or "Unknown"
+
+
+def store_game(db, game, black, values):
+    result = db.execute("""
+        INSERT INTO games(player, game_key, end_time, time_control, opening,
+                          opponent, black, plies, pgn)
+        VALUES (?,?,?,?,?,?,?,?,?) ON CONFLICT(player, game_key) DO NOTHING
+    """, values)
+    if result.rowcount:
+        index_game(db, result.lastrowid, game, black)
+    return bool(result.rowcount)
+
+
+def import_pgn(db, text: str, black: bool):
+    text = text.strip().lstrip("\ufeff")
+    stream = io.StringIO(text)
+    game = chess.pgn.read_game(stream)
+    if not game or game.errors or not game.next() or any(not move for move in game.mainline_moves()):
+        raise ValueError("Paste a PGN with legal moves from a standard game.")
+    if chess.pgn.read_game(stream) is not None:
+        raise ValueError("Paste one game at a time.")
+    headers = game.headers
+    if (headers.variant() != chess.Board or headers.is_chess960()
+            or game.board().fen() != chess.STARTING_FEN):
+        raise ValueError("Use standard chess from the normal starting position.")
+    if black and game.end().ply() < 2:
+        raise ValueError("This game has no Black moves. Choose White.")
+
+    # A PGN date has no time zone. Use UTC consistently for local date filters.
+    day = headers.get("Date", "?")
+    end = 0
+    if "?" not in day:
+        try:
+            end = int(datetime.strptime(day, "%Y.%m.%d").replace(hour=12, tzinfo=timezone.utc).timestamp())
+        except ValueError:
+            raise ValueError("Use YYYY.MM.DD for the PGN Date or omit it.") from None
+    moves = " ".join(move.uci() for move in game.mainline_moves())
+    identity = json.dumps([headers["White"], headers["Black"], day, moves])
+    key = hashlib.sha256(identity.encode()).hexdigest()
+    opponent = headers["White" if black else "Black"]
+    values = (LOCAL_PGN, key, end, headers.get("TimeControl", "?"), opening_name(game),
+              opponent, black, game.end().ply(), text)
+    with db:
+        return store_game(db, game, black, values)
 
 
 def game_values(record: dict, player: str, start: int, stop: int):
@@ -118,12 +205,7 @@ def game_values(record: dict, player: str, start: int, stop: int):
         key = url.path.rstrip("/")
         if not re.fullmatch(r"/game/live/\d+", key):
             raise ValueError("Missing live game ID")
-    code = game.headers.get("ECO", "")
-    name = game.headers.get("Opening")
-    if not name:
-        link = game.headers.get("ECOUrl") or record.get("eco") or ""
-        name = unquote(urlsplit(link).path.rstrip("/").split("/")[-1]).replace("-", " ")
-    opening = f"{code} {name}".strip() or "Unknown"
+    opening = opening_name(game, record.get("eco"))
     black = names.index(player)
     opponent = record["white" if black else "black"]["username"]
     if not isinstance(record["time_control"], str):
@@ -138,7 +220,7 @@ def game_values(record: dict, player: str, start: int, stop: int):
 
 def sync(db, player, start, stop, progress, cancelled):
     player = player.strip().casefold()
-    if not player or player in (".", ".."):
+    if not player or player in (".", "..", LOCAL_PGN):
         return "Enter a Chess.com username."
     base = f"https://api.chess.com/pub/player/{quote(player, safe='')}/games"
     counts = Counter()
@@ -181,14 +263,8 @@ def sync(db, player, start, stop, progress, cancelled):
                         counts["skipped"] += 1
                         continue
                     game, black, values = parsed
-                    result = db.execute("""
-                        INSERT INTO games(player, game_key, end_time, time_control, opening,
-                                          opponent, black, plies, pgn)
-                        VALUES (?,?,?,?,?,?,?,?,?) ON CONFLICT(player, game_key) DO NOTHING
-                    """, values)
-                    if result.rowcount:
-                        index_game(db, result.lastrowid, game, black)
-                    counts["new" if result.rowcount else "existing"] += 1
+                    added = store_game(db, game, black, values)
+                    counts["new" if added else "existing"] += 1
                 if complete:
                     db.execute("INSERT OR IGNORE INTO complete_months VALUES (?,?)", (player, label))
     except HTTPError as error:

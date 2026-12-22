@@ -6,11 +6,12 @@ import time
 
 import chess.pgn
 import chess.svg
-from PySide6.QtCore import QStandardPaths
+from PySide6.QtCore import QStandardPaths, Qt
+from PySide6.QtGui import QShortcut
 from PySide6.QtSvgWidgets import QSvgWidget
 from PySide6.QtWidgets import (
-    QAbstractItemView, QApplication, QComboBox, QDialog, QHBoxLayout, QLabel, QPushButton,
-    QTableWidget, QTableWidgetItem, QVBoxLayout,
+    QAbstractItemView, QApplication, QComboBox, QDialog, QGridLayout, QHBoxLayout, QLabel,
+    QPushButton, QTableWidget, QTableWidgetItem, QTabWidget, QToolButton, QVBoxLayout, QWidget,
 )
 
 from .decision import load
@@ -36,8 +37,8 @@ def add_row(grid, values):
 
 
 def history(parent, db, attempt):
-    session, player, started, mode, budget, count, delayed = db.execute("""
-        SELECT sessions.id, player, started, mode, seconds, count, delayed
+    session, player, started, mode, budget, count, delayed, paper = db.execute("""
+        SELECT sessions.id, player, started, mode, seconds, count, delayed, paper
         FROM attempts JOIN sessions ON session_id=sessions.id JOIN games ON games.id=game_id
         WHERE attempts.id=?
     """, (attempt,)).fetchone()
@@ -48,20 +49,23 @@ def history(parent, db, attempt):
                   "Strong first reply", "Analysis"])
     reports = []
     elapsed = 0
-    skipped = pending = cancelled = 0
+    skipped = pending = cancelled = missing_times = 0
     for number, (text, status, seconds, data, profile, ply, pgn) in enumerate(db.execute("""
-        SELECT candidates, status, elapsed, data, profile, ply, pgn FROM attempts
+        SELECT candidates, status, thinking_seconds, data, profile, ply, pgn FROM timed_attempts AS attempts
         JOIN games ON games.id=game_id
         LEFT JOIN reports ON attempt=attempts.id AND complete=1 WHERE session_id=? ORDER BY attempts.id
     """, (session,)), 1):
-        elapsed += seconds
+        elapsed += seconds or 0
+        duration = time_text(seconds) if seconds is not None else "—"
+        if seconds is None and status == "submitted":
+            missing_times += 1
         if status == "cancelled":
             cancelled += 1
-            add_row(grid, [number, "—", "—", "—", "—", time_text(seconds), "—", "—", "Cancelled"])
+            add_row(grid, [number, "—", "—", "—", "—", duration, "—", "—", "Cancelled"])
             continue
         delta = "—"
         # Exam positions can be visited in any order, so only the shared total is meaningful.
-        if mode == "Per position" or (mode == "Shared" and delayed != 2):
+        if seconds is not None and (mode == "Per position" or (mode == "Shared" and delayed != 2)):
             delta = time_text((elapsed if mode == "Shared" else seconds) - budget, signed=True)
         final = cost = change = strong = "—"
         game = chess.pgn.read_game(io.StringIO(pgn))
@@ -86,13 +90,17 @@ def history(parent, db, attempt):
             else:
                 pending += 1
                 analysis = "Pending"
-        add_row(grid, [number, final, played, cost, change, time_text(seconds), delta, strong, analysis])
+        add_row(grid, [number, final, played, cost, change, duration, delta, strong, analysis])
     grid.resizeColumnsToContents()
     duration = time_text(budget) if budget else ""
     total = time_text(elapsed)
-    if budget and not cancelled:
+    if missing_times:
+        total += f" (missing times for {missing_times} answers)"
+    elif budget and not cancelled:
         total += " (" + time_text(elapsed - budget * (count if mode == "Per position" else 1), True) + ")"
     feedback = ("Immediate feedback", "Delayed feedback", "Exam")[delayed]
+    if paper:
+        feedback += " · Paper times"
     layout.addWidget(QLabel(f"{started or 'Date unavailable'}   ·   {mode} {duration}   ·   "
                             f"{feedback}   ·   Total {total}"))
     layout.addWidget(QLabel(f"{count - cancelled} completed   ·   {cancelled} cancelled   ·   "
@@ -128,6 +136,13 @@ def compare(parent, db, attempt):
         row = db.execute(REPORT, (attempt,)).fetchone()
     if row and row[2]:
         config, report = json.loads(row[0]), json.loads(row[1])
+        if "engine_lines" not in report:
+            # Older reports stored all root variations in the search cache only.
+            cached = db.execute("""
+                SELECT lines FROM searches WHERE profile=? AND game_id=? AND ply=? AND path='' AND forced=''
+            """, (row[0], *target)).fetchone()
+            if cached:
+                report["engine_lines"] = json.loads(cached[0])
     elif task and task.key:
         config = json.loads(task.key)
         cached = Analysis(db, None, task.key, *target, cancelled=lambda: False)
@@ -151,10 +166,19 @@ class Comparison(QDialog):
         self.setWindowTitle("Compare lines")
         self.report = report
         self.candidates = candidates
-        self.color = chess.Board(report["paths"]["Best play"][0]["fen"]).turn
+        self.root = chess.Board(report["paths"]["Best play"][0]["fen"])
+        self.color = self.root.turn
+        self.engine_rank = None
+        self.variations = []
+        self.moves = {}
         layout = QVBoxLayout(self)
-        layout.addWidget(QLabel(f"{config['version']}   ·   {depth_label(config)}   ·   "
-                                f"{config['lines']} lines   ·   {'White' if self.color else 'Black'} perspective"))
+        header = QHBoxLayout()
+        layout.addLayout(header)
+        header.addWidget(QLabel(f"{config['version']}   ·   {depth_label(config)}   ·   "
+                                f"{'White' if self.color else 'Black'} perspective"))
+        self.progress = QLabel("Analysis complete")
+        self.progress.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
+        header.addWidget(self.progress, 1)
         self.selector = QComboBox()
         self.entries = []
         initial = 0
@@ -173,19 +197,55 @@ class Comparison(QDialog):
         self.detail = QLabel()
         self.detail.setWordWrap(True)
         layout.addWidget(self.detail)
-        self.progress = QLabel("Analysis complete")
-        layout.addWidget(self.progress)
         top = QHBoxLayout()
         layout.addLayout(top)
+        left = QVBoxLayout()
+        top.addLayout(left)
         self.board = QSvgWidget()
         self.board.setFixedSize(320, 320)
-        top.addWidget(self.board)
+        left.addWidget(self.board, alignment=Qt.AlignHCenter)
+        controls = QHBoxLayout()
+        left.addLayout(controls)
+        self.start = QToolButton()
+        self.start.setText("Start")
+        self.start.clicked.connect(lambda: self.step(-self.ply))
+        controls.addWidget(self.start)
+        self.previous = QToolButton()
+        self.previous.setArrowType(Qt.LeftArrow)
+        self.previous.setToolTip("Previous move (Left)")
+        self.previous.clicked.connect(lambda: self.step(-1))
+        controls.addWidget(self.previous)
+        self.location = QLabel()
+        self.location.setAlignment(Qt.AlignCenter)
+        controls.addWidget(self.location, 1)
+        self.next = QToolButton()
+        self.next.setArrowType(Qt.RightArrow)
+        self.next.setToolTip("Next move (Right)")
+        self.next.clicked.connect(lambda: self.step(1))
+        controls.addWidget(self.next)
+        QShortcut(Qt.Key_Left, self, activated=lambda: self.step(-1))
+        QShortcut(Qt.Key_Right, self, activated=lambda: self.step(1))
         self.canvas = FigureCanvasQTAgg(Figure(figsize=(6, 3), layout="constrained"))
         self.axes = self.canvas.figure.subplots()
         self.canvas.mpl_connect("pick_event", self.pick)
-        top.addWidget(self.canvas)
+        top.addWidget(self.canvas, 1)
+        self.tabs = QTabWidget()
+        layout.addWidget(self.tabs)
+        lines = QWidget()
+        self.tabs.addTab(lines, "Engine lines")
+        self.line_rows = QGridLayout(lines)
+        self.line_rows.setColumnStretch(10, 1)
+        self.line_rows.setRowStretch(4, 1)
+        lines.setStyleSheet("""
+            QToolButton {padding: 4px 9px; border: 1px solid palette(midlight);
+                         border-radius: 4px; background: palette(base); color: palette(text);}
+            QToolButton:hover {background: palette(midlight);}
+            QToolButton:checked {background: palette(highlight); color: palette(highlighted-text);}
+        """)
+        self.waiting = QLabel("Waiting for Stockfish to rank the starting moves…")
+        self.line_rows.addWidget(self.waiting, 0, 0, 1, 11)
         self.grid = table(["Path", "Ply", "SAN", "Pawns / outcome", "Mover loss (cp)"])
-        layout.addWidget(self.grid)
+        self.tabs.addTab(self.grid, "Move details")
         self.grid.currentCellChanged.connect(self.select)
         copy = QPushButton("Copy selected FEN")
         copy.clicked.connect(lambda: QApplication.clipboard().setText(self.fen))
@@ -197,7 +257,44 @@ class Comparison(QDialog):
         layout.addLayout(actions)
         self.selector.currentIndexChanged.connect(self.plot)
         self.plot(initial)
-        self.resize(1000, 700)
+        self.resize(1020, 710)
+
+    def show_lines(self):
+        # The root ranking is fixed once the first search returns.
+        if self.variations:
+            return
+        lines = self.report.get("engine_lines", [])[:4]
+        if not lines and self.report["ranking"]:
+            best = self.report["paths"]["Best play"][1:]
+            lines = [dict(score=self.report["best"], pv=[point["uci"] for point in best])]
+        if not lines:
+            return
+        self.waiting.hide()
+        self.variations = lines
+        rows = self.line_rows
+        for rank, line in enumerate(lines):
+            board = self.root.copy()
+            rows.addWidget(QLabel("Best" if not rank else f"#{rank + 1}"), rank, 0)
+            rows.addWidget(QLabel(f"<b>{score_text(line['score'])}</b>"), rank, 1)
+            for ply, uci in enumerate(line["pv"][:8], 1):
+                move = board.parse_uci(uci)
+                number = f"{board.fullmove_number}." if board.turn else (
+                    f"{board.fullmove_number}…" if ply == 1 else "")
+                button = QToolButton()
+                button.setText(number + board.san(move))
+                if ply == 1:
+                    button.setStyleSheet("font-weight: bold")
+                button.setCheckable(True)
+                button.clicked.connect(lambda checked, r=rank, p=ply: self.select_engine(r, p))
+                rows.addWidget(button, rank, ply + 1)
+                self.moves[rank, ply] = button
+                board.push(move)
+            tags = []
+            if any(c["final"] and c["move"] == line["pv"][0] for c in self.report["choices"]):
+                tags.append("Your move")
+            if self.report["actual"] == line["pv"][0]:
+                tags.append("Played in game")
+            rows.addWidget(QLabel(" · ".join(tags)), rank, 10)
 
     def follow(self, db, attempt, task):
         self.db = db
@@ -231,8 +328,11 @@ class Comparison(QDialog):
         selected = (self.grid.item(current, 0).text(), self.points[current][0]) if current >= 0 else None
         vertical = self.grid.verticalScrollBar().value()
         horizontal = self.grid.horizontalScrollBar().value()
+        active = self.engine_rank, self.ply
         self.report = report
         self.plot(self.selector.currentIndex(), selected)
+        if active[0] is not None:
+            self.select_engine(*active)
         # New engine lines may insert rows above the selected position.
         self.grid.verticalScrollBar().setValue(vertical + self.grid.currentRow() - current)
         self.grid.horizontalScrollBar().setValue(horizontal)
@@ -240,8 +340,7 @@ class Comparison(QDialog):
     def plot(self, index, selected=None):
         report = self.report
         names = ["Best play", "Original game"]
-        root = chess.Board(report["paths"]["Best play"][0]["fen"])
-        ranking = [root.san(root.parse_uci(move)) for move in report["ranking"]]
+        self.show_lines()
         detail = f"Best {score_text(report['best'])}   ·   Game {score_text(report['game_score'])}"
         if self.entries:
             choice_index, line, note = self.entries[index]
@@ -262,7 +361,6 @@ class Comparison(QDialog):
                 if choice["score"] is None or report["game_score"] is None:
                     change_label = "Pending"
                 detail += f"\nDecision loss {loss_label}   ·   Change from game {change_label}"
-        detail += "\nRanked moves   " + ("  ·  ".join(ranking) or "Pending")
         self.detail.setText(detail)
         self.axes.clear()
         self.axes.axhline(0, color="gray", linewidth=0.8)
@@ -295,8 +393,38 @@ class Comparison(QDialog):
         if row < 0:
             return
         ply, point = self.points[row]
-        self.fen = point["fen"]
-        self.board.load(chess.svg.board(chess.Board(self.fen), orientation=self.color).encode())
+        name = self.grid.item(row, 0).text()
+        move = chess.Move.from_uci(point["uci"]) if ply else None
+        self.display(name, ply, len(self.report["paths"][name]) - 1, point["fen"], move)
+
+    def select_engine(self, rank, ply):
+        board = self.root.copy()
+        moves = self.variations[rank]["pv"][:8]
+        for uci in moves[:ply]:
+            board.push_uci(uci)
+        self.grid.setCurrentCell(-1, -1)
+        self.display(f"Engine #{rank + 1}", ply, len(moves), board.fen(), board.peek() if ply else None, rank)
+
+    def step(self, delta):
+        if not 0 <= self.ply + delta <= self.length:
+            return
+        if self.engine_rank is not None:
+            self.select_engine(self.engine_rank, self.ply + delta)
+        else:
+            self.grid.selectRow(self.grid.currentRow() + delta)
+
+    def display(self, name, ply, length, fen, move, rank=None):
+        self.engine_rank = rank
+        self.ply, self.length, self.fen = ply, length, fen
+        for key, button in self.moves.items():
+            button.setChecked(key == (rank, ply))
+        self.start.setEnabled(ply > 0)
+        self.previous.setEnabled(ply > 0)
+        self.next.setEnabled(ply < length)
+        self.location.setText(f"{name}   {ply}/{length}")
+        self.board.load(chess.svg.board(chess.Board(fen), orientation=self.color, lastmove=move).encode())
+        # Only the first engine variation has its own independently scored graph.
+        self.cursor.set_visible(rank in (None, 0))
         self.cursor.set_xdata([ply, ply])
         self.canvas.draw_idle()
 

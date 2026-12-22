@@ -13,6 +13,8 @@ from .engine import EngineTask, default_engine, options, screening
 from .metrics import numeric
 from .sessions import CATEGORIES
 
+DEFAULT_BOUNDS = (-300, 300)  # Centipawns
+
 
 def run_engine(parent, db, targets, attempt=None, deadline=None):
     settings = options(db)
@@ -130,13 +132,21 @@ class Screen(QDialog):
         self.strategy = QComboBox()
         self.strategy.addItems(["Random", "Stratified"])
         self.strategy.setCurrentIndex(int(bool(home.weights)))
-        layout.addWidget(self.strategy)
+        presets = QHBoxLayout()
+        presets.addWidget(self.strategy)
+        blunders = QPushButton("Blunders only")
+        blunders.clicked.connect(lambda: self.set_weights("Blunder"))
+        presets.addWidget(blunders)
+        equal = QPushButton("Equal weights")
+        equal.clicked.connect(lambda: self.set_weights(None))
+        presets.addWidget(equal)
+        layout.addLayout(presets)
         self.range = QCheckBox("Restrict evaluation in pawns from the player's side")
         self.range.setChecked(bool(home.bounds))
         layout.addWidget(self.range)
         limits = QHBoxLayout()
         self.bounds = []
-        for value in home.bounds or (-200, 200):
+        for value in home.bounds or DEFAULT_BOUNDS:
             field = QDoubleSpinBox()
             field.setRange(-1000, 1000)
             field.setValue(value / 100)
@@ -147,12 +157,14 @@ class Screen(QDialog):
         layout.addLayout(limits)
         weights = QFormLayout()
         self.weights = {}
+        labels = {"Blunder": "Blunder (original move lost ≥2 pawns)",
+                  "Missed opportunity": "Missed opportunity (original move lost 1–1.99 pawns)"}
         for name in CATEGORIES:
             field = QSpinBox()
             field.setRange(0, 10000)
             field.setValue(home.weights[name] if home.weights else 1)
             self.weights[name] = field
-            weights.addRow(name, field)
+            weights.addRow(labels.get(name, name), field)
             field.setEnabled(bool(home.weights))
             self.strategy.currentIndexChanged.connect(lambda index, box=field: box.setEnabled(bool(index)))
         layout.addLayout(weights)
@@ -164,6 +176,11 @@ class Screen(QDialog):
         for field in self.fields.values():
             field.valueChanged.connect(self.update_batch)
         self.update_batch()
+
+    def set_weights(self, only):
+        self.strategy.setCurrentText("Stratified")
+        for name, field in self.weights.items():
+            field.setValue(int(only is None or name == only))
 
     def browse(self):
         folder = Path(QStandardPaths.writableLocation(QStandardPaths.AppLocalDataLocation)) / "engines"

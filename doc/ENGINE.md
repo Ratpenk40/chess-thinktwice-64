@@ -26,7 +26,8 @@ Stratified mode uses the following mutually exclusive screening labels, first ma
 
 | Label | Proposed rule |
 |---|---|
-| Missed opportunity | Original loss at least 100 |
+| Blunder | Original loss at least 200 |
+| Missed opportunity | Original loss at least 100 and below 200 |
 | Difficult defence | Best below −50 and gap at least 80 |
 | Critical decision | Gap at least 80 |
 | Several options | Gap at most 20 |
@@ -37,6 +38,8 @@ Start with equal weights. Allow nonnegative weights and reject an all-zero selec
 ## Correction
 
 Run a fresh or matching cached deep analysis at the initial position. Use the same settings for comparisons. For a candidate outside the ranked list, search with that root move forced. Keep the original ranking intact. Evaluate the actual game move the same way.
+
+Save the ranked root variations with their scores. In review, let the player step through the first eight plies of up to four lines directly on the board. Use the root search for these alternatives. Keep the independently evaluated comparison paths below unchanged.
 
 For each proposed line show a common starting score and successive evaluations after each half-move. Compare four paths from the same root:
 

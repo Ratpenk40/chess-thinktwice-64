@@ -2,22 +2,24 @@ import io
 import json
 import sqlite3
 import time
-from datetime import date
 
 import chess.pgn
 import chess.svg
 from PySide6.QtCore import QTimer, Signal
+from PySide6.QtPrintSupport import QPrintPreviewDialog, QPrinter
 from PySide6.QtWidgets import (
     QApplication, QButtonGroup, QCheckBox, QComboBox, QGridLayout, QGroupBox, QHBoxLayout,
-    QLabel, QLineEdit, QMessageBox, QPushButton, QRadioButton, QScrollArea,
+    QLabel, QLineEdit, QMessageBox, QPushButton, QRadioButton, QScrollArea, QSpinBox,
     QVBoxLayout, QWidget,
 )
 
 from .board import MoveBoard
-from .decision import blank, context, load, play, position, save, validate
+from .decision import blank, context, game_heading, load, play, position, save, validate
 from .engine import EngineTask, options
+from .metrics import time_text
 from .review import compare
-from .sessions import clock_text, position_key
+from .sessions import clock_text, encounter_text, position_key
+from .worksheet import draw_exam
 
 
 class Candidate(QGroupBox):
@@ -76,12 +78,12 @@ class Training(QWidget):
         candidates, self.elapsed, status = load(db, attempt)
         self.current = position(db, attempt)
         self.side = "White" if self.current.turn else "Black"
-        (end_time, opponent, self.player, session, self.mode, self.seconds, self.delayed, game_id) = db.execute("""
-            SELECT end_time, opponent, player, session_id, mode, seconds, delayed, game_id
+        self.player, session, self.mode, self.seconds, self.delayed, game_id, self.paper = db.execute("""
+            SELECT player, session_id, mode, seconds, delayed, game_id, paper
             FROM games JOIN attempts ON games.id=attempts.game_id JOIN sessions ON sessions.id=session_id
             WHERE attempts.id=?
         """, (attempt,)).fetchone()
-        rows = db.execute("SELECT id, elapsed, status FROM attempts WHERE session_id=? ORDER BY id",
+        rows = db.execute("SELECT id, coalesce(thinking_seconds, 0), status FROM timed_attempts WHERE session_id=? ORDER BY id",
                           (session,)).fetchall()
         self.attempts = [row[0] for row in rows]
         self.index = self.attempts.index(attempt)
@@ -92,11 +94,14 @@ class Training(QWidget):
         self.other_drafts = any(row[0] != attempt and row[2] == "draft" for row in rows)
         if self.delayed and status != "draft" and self.other_drafts:
             raise ValueError("Review unlocks after the session.")
-        self.setWindowTitle("Chess ThinkTwice 64")
+        self.setWindowTitle(f"Chess ThinkTwice 64 · Session {session}")
         layout = QHBoxLayout(self)
         left = QVBoxLayout()
         layout.addLayout(left)
-        left.addWidget(QLabel(f"{date.fromtimestamp(end_time)}   ·   vs {opponent}"))
+        matchup = QLabel(game_heading(db, attempt))
+        matchup.setWordWrap(True)
+        left.addWidget(matchup)
+        left.addWidget(QLabel(encounter_text(db, self.player, session, self.current)))
         self.clock = QLabel()
         left.addWidget(self.clock)
         self.board = MoveBoard(self.current)
@@ -143,11 +148,41 @@ class Training(QWidget):
         self.timer.timeout.connect(self.persist)
         self.update_clock(self.elapsed)
         if status == "draft":
+            with db:
+                db.execute("""UPDATE attempts SET first_seen_utc=datetime('now')
+                              WHERE id=? AND status='draft' AND first_seen_utc IS NULL""", (attempt,))
+                if self.exam:
+                    db.execute("UPDATE sessions SET current_attempt=? WHERE id=?", (attempt, session))
             self.heading.setText("Type moves in SAN or click Record to play a line on the board.")
             actions = [("Add candidate", lambda: self.add_candidate({}))]
             if self.exam:
-                with db:
-                    db.execute("UPDATE sessions SET current_attempt=? WHERE id=?", (attempt, session))
+                print_button = QPushButton("Print exam…")
+                print_button.clicked.connect(self.print_exam)
+                left.addWidget(print_button)
+                self.timing = QComboBox()
+                self.timing.addItems(["Live clock", "Enter times from paper"])
+                self.timing.setCurrentIndex(self.paper)
+                self.timing.activated.connect(self.change_timing)
+                timing = QHBoxLayout()
+                timing.addWidget(QLabel("Exam timing"))
+                timing.addWidget(self.timing)
+                left.addLayout(timing)
+                if self.paper:
+                    fields = QHBoxLayout()
+                    fields.addWidget(QLabel("Time on this position"))
+                    self.minutes = QSpinBox()
+                    self.minutes.setRange(0, 999999)
+                    self.minutes.setSuffix(" min")
+                    self.paper_seconds = QSpinBox()
+                    self.paper_seconds.setRange(0, 59)
+                    self.paper_seconds.setSuffix(" sec")
+                    minutes, seconds = divmod(self.elapsed or 0, 60)
+                    self.minutes.setValue(minutes)
+                    self.paper_seconds.setValue(seconds)
+                    fields.addWidget(self.minutes)
+                    fields.addWidget(self.paper_seconds)
+                    left.addLayout(fields)
+                    left.addWidget(QLabel("Clock paused for all positions. Zero means time unknown."))
                 previous = QPushButton("Previous")
                 previous.setEnabled(self.index > 0)
                 previous.clicked.connect(lambda: self.go_to(self.index - 1))
@@ -252,7 +287,7 @@ class Training(QWidget):
         self.undo.setEnabled(bool(self.previous_text))
         self.message.clear()
         self.side = "White" if self.board.position.turn else "Black"
-        self.update_clock(self.elapsed + (time.monotonic() - self.started))
+        self.update_clock(self.thinking_time())
 
     def undo_move(self):
         field, text = self.previous_text.pop()
@@ -273,18 +308,26 @@ class Training(QWidget):
         self.update_recording()
 
     def update_clock(self, seconds):
-        clock = clock_text(self.mode, self.seconds, self.prior, seconds)
+        clock = clock_text(self.mode, self.seconds, self.prior, seconds or 0)
         self.clock.setText(f"Position {self.index + 1} of {len(self.attempts)}   ·   "
                            f"{self.side} to move   ·   {self.mode} {clock}")
+        if self.paper:
+            self.clock.setText(self.clock.text() + "\nPaper time on this position   " +
+                               (time_text(seconds) if seconds else "—"))
+
+    def thinking_time(self):
+        if self.paper:
+            return self.minutes.value() * 60 + self.paper_seconds.value()
+        return self.elapsed + (time.monotonic() - self.started)
 
     def persist(self, status="draft", closing=False):
         if not self.timer.isActive():
             return False
-        elapsed = self.elapsed + (time.monotonic() - self.started)
+        elapsed = self.thinking_time()
         self.update_clock(elapsed)
         try:
             candidates = [card.answer() for card in self.cards]
-            saved = save(self.db, self.attempt, candidates, elapsed, status)
+            saved = save(self.db, self.attempt, candidates, elapsed, status, paper=self.paper)
         except (ValueError, sqlite3.Error) as error:
             self.message.setText(f"Could not save: {error}")
             return False
@@ -294,7 +337,7 @@ class Training(QWidget):
                 self.background.stop()
                 self.background = None
         if not saved:
-            self.message.setText("Already finished in another window. Reopen to see the saved answer.")
+            self.message.setText("Session changed in another window. Reopen to see the saved answer.")
         elif status != "draft":
             if self.recording:
                 self.stop_recording()
@@ -316,18 +359,62 @@ class Training(QWidget):
                 if not self.persist(closing=True):
                     self.picker.setCurrentIndex(self.index)
                     return
-            self.hide()
-            self.navigate.emit(self.attempts[index])
-            self.deleteLater()
+            self.open_position(self.attempts[index])
+
+    def open_position(self, attempt):
+        self.timer.stop()
+        if self.background:
+            self.background.stop()
+        self.hide()
+        self.navigate.emit(attempt)
+        self.deleteLater()
+
+    def change_timing(self, paper):
+        if paper == self.paper or not self.persist():
+            self.timing.setCurrentIndex(self.paper)
+            return
+        try:
+            with self.db:
+                self.db.execute("""
+                    UPDATE sessions SET paper=? WHERE id=(
+                        SELECT session_id FROM attempts WHERE id=? AND status='draft')
+                """, (paper, self.attempt))
+        except sqlite3.Error as error:
+            self.timing.setCurrentIndex(self.paper)
+            self.message.setText(f"Could not change timing: {error}")
+            return
+        self.open_position(self.attempt)
+
+    def print_exam(self):
+        if not self.persist():
+            return
+
+        def render(device):
+            try:
+                draw_exam(device, self.db, self.attempts, self.history.currentIndex())
+            except (OSError, sqlite3.Error) as error:
+                QMessageBox.warning(preview, "Cannot print exam", str(error))
+
+        printer = QPrinter(QPrinter.HighResolution)
+        printer.setDocName("Chess ThinkTwice 64 - Exam")
+        preview = QPrintPreviewDialog(printer, self)
+        preview.setWindowTitle("Print exam")
+        preview.paintRequested.connect(render)
+        preview.exec()
+        preview.deleteLater()
 
     def finish_exam(self):
         if not self.persist():
             return
         updates = []
         skipped = 0
+        missing = 0
+        total = 0
         try:
             for number, attempt in enumerate(self.attempts, 1):
-                raw, = self.db.execute("SELECT candidates FROM attempts WHERE id=?", (attempt,)).fetchone()
+                raw, seconds = self.db.execute(
+                    "SELECT candidates, thinking_seconds FROM timed_attempts WHERE id=?", (attempt,)).fetchone()
+                total += seconds or 0
                 cards = json.loads(raw)
                 if all(blank(card) for card in cards):
                     skipped += 1
@@ -335,16 +422,24 @@ class Training(QWidget):
                 else:
                     validate(position(self.db, attempt), cards)
                     status = "submitted"
+                    if seconds is None:
+                        missing += 1
                 updates.append((status, attempt, raw))
+            timing = ""
+            if self.paper:
+                timing = f"\nPaper time entered: {time_text(total)}."
+                if missing:
+                    timing += f" Answers without a time: {missing}."
             answer = QMessageBox.question(
                 self, "Finish exam", f"Submit {len(updates) - skipped} answers and skip {skipped} "
-                "blank positions? This will lock the whole exam.",
+                f"blank positions?{timing}\nThis will lock the whole exam.",
                 QMessageBox.Yes | QMessageBox.No, QMessageBox.No)
             if answer != QMessageBox.Yes:
                 return
             with self.db:
                 result = self.db.executemany("""
-                    UPDATE attempts SET status=? WHERE id=? AND candidates=? AND status='draft'
+                    UPDATE attempts SET status=?, finished_utc=datetime('now')
+                    WHERE id=? AND candidates=? AND status='draft'
                 """, updates)
                 if result.rowcount != len(updates):
                     raise sqlite3.Error("The exam changed in another window. Reopen it and try again.")
@@ -354,12 +449,7 @@ class Training(QWidget):
         except sqlite3.Error as error:
             self.message.setText(f"Could not finish exam: {error}")
             return
-        self.timer.stop()
-        if self.background:
-            self.background.stop()
-        self.hide()
-        self.navigate.emit(self.attempt)
-        self.deleteLater()
+        self.open_position(self.attempt)
 
     def show_summary(self, status):
         self.heading.setText(f"{status.capitalize()} · Read-only summary")
@@ -380,13 +470,19 @@ class Training(QWidget):
         if status == "cancelled":
             return
         self.history.hide()
-        pgn = self.db.execute("""
-            SELECT pgn FROM games JOIN attempts ON game_id=games.id WHERE attempts.id=?
-        """, (self.attempt,)).fetchone()[0]
+        pgn, settings, game_id = self.db.execute("""
+            SELECT pgn, settings, game_id FROM games JOIN attempts ON game_id=games.id
+            JOIN sessions ON sessions.id=session_id WHERE attempts.id=?
+        """, (self.attempt,)).fetchone()
         game = chess.pgn.read_game(io.StringIO(pgn))
         moves = list(game.mainline_moves())
         played = self.current.variation_san([moves[self.current.ply()]])
-        self.review.addWidget(QLabel(f"Played {played}   ·   Result {game.headers['Result']}"))
+        result = f"Played {played}   ·   Result {game.headers['Result']}"
+        for item in json.loads(settings or "{}").get("screening", []):
+            if item["game_id"] == game_id and item["ply"] == self.current.ply():
+                result += f"   ·   Screening: {item['category']}"
+                break
+        self.review.addWidget(QLabel(result))
         replay = QComboBox()
         replay.addItem("Starting position")
         board = game.board()

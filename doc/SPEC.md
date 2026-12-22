@@ -13,6 +13,7 @@ Enter a Chess.com username and click Sync. This is the only required input. Trim
 - Import completed standard live games for the requested player in Rapid, including classical-length games recorded as Rapid. Accept an explicit classical class if present. Preserve raw time control. Exclude Daily, blitz, bullet, variants and unrelated games. Identify the player's color from the game participants. Report unreadable games separately.
 - Display progress and totals for new, existing, skipped and failed records. Handle invalid usernames, no eligible games, throttling and offline use distinctly. Respect retry guidance. Cancel between requests and keep completed work. Allow local training after sync without a network connection.
 - Save the selected player locally. Scope games, history and exclusions to that player. Switching usernames must never mix data. Stockfish configuration is separate from import.
+- Allow pasting a standard PGN into a separate offline collection. Choose a training color at import, keep the original PGN and index that side's main-line decisions. Keep existing games and attempts intact on repeated imports.
 
 ## 2. Create a session
 
@@ -21,12 +22,12 @@ Before each session let the user set the number of positions (any positive integ
 - Inclusive game end dates in local time, with no minimum age.
 - Opening by ECO code or available opening name. Use available metadata, including PGN headers and opening URL slugs. Keep unknown openings selectable.
 - Any combination of opening, middlegame and endgame. Skip the first 10 full moves by default. Allow zero and explain how to include early openings.
-- Adjustable evaluation lower and upper bounds in pawns from the player's perspective. Proposed starting range is −2 to +2. Allow unrestricted evaluation.
+- Default to stratified selection with equal weights and an inclusive range of −3 to +3 pawns from the player's perspective. Allow adjustable bounds and unrestricted evaluation.
 - Show how many eligible games remain. If too few, offer a shorter session or changed filters. Never silently relax exclusions.
 
 ## 3. Think and submit
 
-Show an SVG board oriented with the player at the bottom, side to move, position count and clock. Offer 0–3 preceding full moves, default 2, ending immediately before the decision. Hide the continuation, engine, category, game result and player identities until correction. Keep the board static unless the player chooses Record for a reply row. Allow dragging or clicking two squares to record legal moves in SAN without suggesting solutions. Done returns to the decision position.
+Show an SVG board oriented with the player at the bottom, side to move, position count and clock. Show the game date, both usernames and their ratings at the time of the game on the board and printed worksheet. Offer 0–3 preceding full moves, default 2, ending immediately before the decision. Hide the continuation, engine, category and game result until correction. Keep the board static unless the player chooses Record for a reply row. Allow dragging or clicking two squares to record legal moves in SAN without suggesting solutions. Done returns to the decision position.
 
 Enter a candidate in standard algebraic notation (SAN), a reason and one or more independent continuations beginning with the opponent's reply. Each line has its own comment. Support a separate candidate with its own lines using the same flat form. Mark one candidate as the final decision. A move alone is acceptable. No nested editor.
 
@@ -41,7 +42,9 @@ Save drafts locally. Submit freezes the answer and elapsed time, then advances a
 - Shared defaults to 120 minutes total. Carry unused time and overtime across positions.
 - All budgets are configurable. At zero continue counting upward as +MM:SS. Never auto-submit or block editing at timeout. Use a monotonic clock. Exclude loading, correction and time while closed. Persist accumulated time for resume.
 - Choose correction after each submission or after the session. In delayed mode lock all feedback until the session finishes. Save the answer even when Stockfish is unavailable and allow analysis retry.
-- Exam mode allows revisiting and editing every position until one confirmed submission. Resume the last visited position, retain thinking time across visits, and count blank positions as skips on confirmation. Keep feedback hidden until the exam ends.
+- Default to Exam mode. Allow revisiting and editing every position until one confirmed submission. Offer a printable worksheet with the starting positions and blank answer space. Resume the last visited position, retain thinking time across visits, and count blank positions as skips on confirmation. Keep feedback hidden until the exam ends.
+- Allow multiple unfinished sessions per player, one foreground board at a time. Show the session number on printouts and let the player resume a specific draft. Count distinct other sessions in which the player encountered the same position.
+- In paper mode use manually entered minutes and seconds per position for the entire exam. Keep live timing separate. Save missing paper times as unknown and identify them in review.
 
 ## 5. Review
 

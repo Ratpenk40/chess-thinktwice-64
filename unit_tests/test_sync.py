@@ -1,3 +1,4 @@
+import json
 import sqlite3
 import tempfile
 import unittest
@@ -8,12 +9,12 @@ from unittest.mock import Mock, patch
 from urllib.error import HTTPError, URLError
 
 import chess
-from PySide6.QtWidgets import QApplication, QLabel, QComboBox
+from PySide6.QtWidgets import QApplication, QComboBox, QDialog, QLabel, QMessageBox, QPlainTextEdit
 
 from ctt64.__main__ import Home, date_range
-from ctt64.decision import context, load, position, save
-from ctt64.sessions import draw, eligible, start_session
-from ctt64.sync import initialize, sync
+from ctt64.decision import context, game_heading, load, position, save
+from ctt64.sessions import LOCAL_PGN, draw, eligible, start_session
+from ctt64.sync import import_pgn, initialize, sync
 
 
 JAN = "https://api.chess.com/pub/player/alice/games/2024/01"
@@ -83,6 +84,74 @@ class SyncTests(unittest.TestCase):
         self.assertEqual(len(eligible(self.db, "alice", *ALL, "Unknown", 0)), 1)
         self.assertIn("1 existing", self.run_sync([JAN], [records[-1]]))
 
+    def test_ratings_are_specific_to_each_game(self):
+        self.run_sync([JAN], [
+            game("a", pgn='[WhiteElo "1212"]\n[BlackElo "1357"]\n\n1. e4 e5 1-0'),
+            game("b", pgn='[WhiteElo "1221"]\n[BlackElo "?"]\n\n1. d4 d5 1-0'),
+            game("c", pgn="1. c4 c5 1-0"),
+        ])
+        first = start_session(self.db, [(1, 0), (2, 0), (3, 0)], "Untimed", 0, 2)
+        self.assertIn("alice (1212) vs Bob (1357)", game_heading(self.db, first))
+        self.assertIn("alice (1221) vs Bob (—)", game_heading(self.db, first + 1))
+        self.assertIn("alice (—) vs Bob (—)", game_heading(self.db, first + 2))
+
+    def test_local_pgn_validation_and_undated_games(self):
+        for text in ("", "nonsense", "1. e4 *", "1. e4 -- *", "1. e4 e5 *\n\n1. d4 d5 *"):
+            with self.subTest(text=text), self.assertRaises(ValueError):
+                import_pgn(self.db, text, black=True)
+        self.assertFalse(self.db.execute("SELECT 1 FROM games").fetchone())
+        self.assertTrue(import_pgn(self.db, "1. d4 d5 *", black=False))
+        self.assertFalse(import_pgn(self.db, "1. d4 {note} d5 *", black=True))
+        games = eligible(self.db, LOCAL_PGN, *date_range("", "", True), "", 0)
+        self.assertEqual(draw(games, 1), [(1, 0)])
+        self.assertFalse(eligible(self.db, LOCAL_PGN, *date_range("", "2026-01-01", True), "", 0))
+        self.assertFalse(eligible(self.db, "alice", *ALL, "", 0))
+        self.assertIn("Date unknown", game_heading(self.db, start_session(self.db, [(1, 0)], "Untimed", 0, 2)))
+
+    def test_paste_black_game_and_save_screened_exam(self):
+        app = QApplication.instance() or QApplication(["test", "-platform", "offscreen"])
+        pgn = ('[White "Alice"]\n[Black "Bob"]\n[Date "1959.09.12"]\n'
+               '[WhiteElo "1530"]\n[BlackElo "1500"]\n[ECO "C20"]\n\n1. e4 e5 1-0')
+
+        def paste(dialog):
+            dialog.findChild(QPlainTextEdit).setPlainText(pgn)
+            dialog.findChild(QComboBox).setCurrentText("Black")
+            return QDialog.Accepted
+
+        home = Home(self.db, ":memory:")
+        self.addCleanup(home.close)
+        home.player.setCurrentText("bob")
+        with patch.object(QDialog, "exec", paste):
+            home.paste_pgn()
+        self.assertEqual(home.name, LOCAL_PGN)
+        self.assertFalse(home.sync_button.isEnabled())
+        self.assertEqual(self.db.execute("SELECT pgn FROM games").fetchone(), (pgn,))
+        home.skip.setValue(0)
+        home.first.setText("1959-09-12")
+        home.last.setText("1959-09-12")
+        self.assertEqual(draw(home.pool, 1), [(1, 1)])
+        with patch("ctt64.__main__.screening", return_value={(1, 1): (-40, "Blunder")}):
+            home.refresh()
+            with patch.object(QMessageBox, "question", return_value=QMessageBox.Yes):
+                home.train.click()
+        self.assertIn("1959-09-12   ·   Bob (1500) vs Alice (1530)", game_heading(self.db, 1))
+        settings, count = self.db.execute("SELECT settings, count FROM sessions").fetchone()
+        snapshot = json.loads(settings)
+        self.assertEqual((snapshot["requested_count"], count), (6, 1))
+        self.assertEqual(snapshot["bounds"], [-300, 300])
+        self.assertEqual(snapshot["screening"], [dict(game_id=1, ply=1, score=-40, category="Blunder")])
+        self.assertFalse(any("Blunder" in label.text() for label in home.training.findChildren(QLabel)))
+        self.assertIsNone(self.db.execute("SELECT finished_utc FROM attempts").fetchone()[0])
+        home.training.cards[0].move.setText("c5")
+        with patch.object(QMessageBox, "question", return_value=QMessageBox.Yes):
+            home.training.finish_exam()
+        self.assertTrue(any("Screening: Blunder" in label.text() for label in home.training.findChildren(QLabel)))
+        self.assertIsNotNone(self.db.execute("SELECT finished_utc FROM attempts").fetchone()[0])
+        home.training.close()
+        home.player.setCurrentText("bob")
+        self.assertFalse(home.latest.isEnabled())
+        self.fetch.assert_not_called()
+
     def test_network_failure_cancel_and_retry(self):
         result = self.run_sync([JAN, FEB], [game("a")], URLError("offline"))
         self.assertIn("1 failed", result)
@@ -140,12 +209,16 @@ class SyncTests(unittest.TestCase):
         self.addCleanup(db.close)
         initialize(db)
         home = Home(db, path)
+        home.weights = home.bounds = None
+        home.feedback.setCurrentIndex(0)
         home.show()
         self.addCleanup(home.close)
         home.player.setCurrentText(" BoB ")
         home.skip.setValue(1)
         home.size_input.setValue(1)
-        self.fetch.side_effect = [[JAN], [game("a")]]
+        rated = game("a")
+        rated["pgn"] = '[WhiteElo "1260"]\n[BlackElo "1183"]\n' + rated["pgn"]
+        self.fetch.side_effect = [[JAN], [rated]]
         home.sync_button.click()
         self.assertTrue(home.worker.wait(5000))
         app.processEvents()
@@ -154,7 +227,7 @@ class SyncTests(unittest.TestCase):
         window = home.training
         self.assertEqual(position(db, window.attempt).turn, chess.BLACK)
         labels = " ".join(label.text() for label in window.findChildren(QLabel))
-        self.assertIn(f"{date.fromtimestamp(DAY)}   ·   vs ALIce", labels)
+        self.assertIn(f"{date.fromtimestamp(DAY)}   ·   bob (1183) vs ALIce (1260)", labels)
         self.assertIn("Black to move", labels)
         history = window.findChild(QComboBox)
         self.assertIn("Nf3", history.currentText())
@@ -176,7 +249,7 @@ class SyncTests(unittest.TestCase):
         reopened.player.setCurrentText("BOB")
         reopened.latest.click()
         self.assertTrue(reopened.training.cards[0].move.isReadOnly())
-        self.assertIn("vs ALIce", " ".join(
+        self.assertIn("bob (1183) vs ALIce (1260)", " ".join(
             label.text() for label in reopened.training.findChildren(QLabel)))
         reopened.training.close()
         self.assertEqual(self.fetch.call_count, 2)

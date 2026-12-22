@@ -1,8 +1,38 @@
 import io
 import json
 import sqlite3
+from datetime import date
 
 import chess.pgn
+
+from .sessions import LOCAL_PGN
+
+
+def game_heading(db, attempt: int) -> str:
+    end, player, opponent, black, pgn = db.execute("""
+        SELECT end_time, player, opponent, black, pgn
+        FROM games JOIN attempts ON games.id=game_id WHERE attempts.id=?
+    """, (attempt,)).fetchone()
+    headers = chess.pgn.read_headers(io.StringIO(pgn))
+    if player == LOCAL_PGN:
+        side = "Black" if black else "White"
+        player = headers.get(side, "?")
+        if player == "?":
+            player = side
+        if opponent == "?":
+            opponent = "White" if black else "Black"
+        day = headers.get("Date", "?")
+        played = day.replace(".", "-") if "?" not in day else "Date unknown"
+    else:
+        played = date.fromtimestamp(end)
+
+    def rating(tag):
+        value = headers.get(tag, "").strip()
+        return value if value.isdecimal() and value != "0" else "—"
+
+    white_elo, black_elo = rating("WhiteElo"), rating("BlackElo")
+    own, other = (black_elo, white_elo) if black else (white_elo, black_elo)
+    return f"{played}   ·   {player} ({own}) vs {opponent} ({other})"
 
 
 def position(db, attempt: int) -> chess.Board:
@@ -69,17 +99,21 @@ def validate(board: chess.Board, candidates: list) -> None:
 
 
 def load(db: sqlite3.Connection, attempt: int):
-    row = db.execute("SELECT candidates, elapsed, status FROM attempts WHERE id=?",
+    row = db.execute("SELECT candidates, thinking_seconds, status FROM timed_attempts WHERE id=?",
                      (attempt,)).fetchone()
     return json.loads(row[0]), row[1], row[2]
 
 
-def save(db, attempt: int, candidates: list, elapsed: float, status: str) -> bool:
+def save(db, attempt: int, candidates: list, elapsed: float, status: str, *, paper=False) -> bool:
     if status == "submitted":
         validate(position(db, attempt), candidates)
+    column = "paper_seconds" if paper else "elapsed"
+    if paper and elapsed == 0:
+        elapsed = None
     with db:
-        result = db.execute("""
-            UPDATE attempts SET candidates=?, elapsed=?, status=?
-            WHERE id=? AND status='draft'
-        """, (json.dumps(candidates), elapsed, status, attempt))
+        result = db.execute(f"""
+            UPDATE attempts SET candidates=?, {column}=?, status=?,
+                finished_utc=CASE WHEN ? != 'draft' THEN datetime('now') END
+            WHERE id=? AND status='draft' AND session_id IN (SELECT id FROM sessions WHERE paper=?)
+        """, (json.dumps(candidates), elapsed, status, status, attempt, paper))
     return result.rowcount == 1

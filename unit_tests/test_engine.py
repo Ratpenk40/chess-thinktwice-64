@@ -24,6 +24,9 @@ from unit_tests.test_sync import ALL, JAN, game
 class SamplingTests(unittest.TestCase):
     def test_boundaries_and_missing_scores(self):
         for scores, name in [
+            ((-60, -140, -260), "Blunder"),
+            ((20, 10, -179), "Missed opportunity"),
+            ((30, -10, "Black mates in 1"), "Other"),
             ((-60, -140, -160), "Missed opportunity"),
             ((-51, -131, -150), "Difficult defence"),
             ((-50, -130, -149), "Critical decision"),
@@ -150,6 +153,23 @@ class SearchTests(unittest.TestCase):
         with patch("ctt64.sync.fetch", side_effect=[[JAN], [game("a")]]):
             sync(self.db, "alice", *ALL, Mock(), lambda: False)
 
+    def test_default_stratified_selection_and_pawn_limits(self):
+        home = Home(self.db, ":memory:")
+        self.addCleanup(home.close)
+        panel = Screen(home)
+        self.assertEqual(panel.strategy.currentText(), "Stratified")
+        self.assertTrue(panel.range.isChecked())
+        self.assertEqual([field.value() for field in panel.bounds], [-3, 3])
+        games = {i: [(0, str(i))] for i in range(6)}
+        scores = {(i, 0): (value, "Other") for i, value in enumerate([-301, -300, 300, 301, "mate"])}
+        filtered, _ = filter_pool(games, scores, home.weights, home.bounds)
+        self.assertEqual(set(filtered), {1, 2})
+        panel.strategy.setCurrentText("Random")
+        panel.range.setChecked(False)
+        panel.accept()
+        self.assertIsNone(home.weights)
+        self.assertIsNone(home.bounds)
+
     def test_default_engine_and_saved_override(self):
         with tempfile.TemporaryDirectory() as folder, patch(
             "ctt64.engine.QStandardPaths.writableLocation", return_value=folder
@@ -173,6 +193,38 @@ class SearchTests(unittest.TestCase):
             reopened.accept()
             self.assertEqual(options(self.db)["path"], str(default))
             self.assertFalse(options(self.db)["precompute"])
+
+    def test_blunders_only_respects_evaluation_bounds_and_resets(self):
+        home = Home(self.db, ":memory:")
+        self.addCleanup(home.close)
+        panel = Screen(home)
+        panel.strategy.setCurrentText("Random")
+        next(b for b in panel.findChildren(QPushButton) if b.text() == "Blunders only").click()
+        panel.accept()
+        scores = {(1, 0): (100, "Blunder"), (2, 0): (0, "Missed opportunity"), (3, 0): (301, "Blunder")}
+        games = {i: [(0, str(i))] for i in (1, 2, 3)}
+        filtered, _ = filter_pool(games, scores, home.weights, home.bounds)
+        self.assertEqual(set(filtered), {1})
+        next(b for b in panel.findChildren(QPushButton) if b.text() == "Equal weights").click()
+        panel.accept()
+        self.assertEqual(set(home.weights.values()), {1})
+
+    def test_upgrade_missed_opportunities_from_ranked_and_forced_searches(self):
+        self.db.execute("DROP TABLE screened")
+        self.db.execute("""CREATE TABLE screened(profile TEXT, game_id INTEGER, ply INTEGER, score,
+                        category TEXT, PRIMARY KEY(profile,game_id,ply))""")
+        for key in ("ranked", "forced", "missing"):
+            self.db.execute("INSERT INTO screened VALUES (?,1,0,50,'Missed opportunity')", (key,))
+        for key, forced, scores in [("ranked", "", [50, -149]), ("forced", "", [50, 10]),
+                                    ("forced", "e2e4", [-150])]:
+            self.db.execute("INSERT INTO searches VALUES (?,1,0,'',?,?)",
+                            (key, forced, json.dumps([{"score": score} for score in scores])))
+        initialize(self.db)
+        initialize(self.db)
+        rows = self.db.execute("SELECT profile, category, original_loss FROM screened ORDER BY profile")
+        self.assertEqual(rows.fetchall(), [("forced", "Blunder", 200),
+                                           ("missing", "Missed opportunity", None),
+                                           ("ranked", "Missed opportunity", 199)])
 
     def task(self, correction=False):
         job = EngineTask("", self.settings, [(1, 0)], self.attempt if correction else None)
@@ -218,6 +270,7 @@ class SearchTests(unittest.TestCase):
         job.analyse(self.db)
         self.assertEqual(len(self.engine.calls), 2)
         self.assertIn((1, 0), screening(self.db, self.settings, "alice"))
+        self.assertEqual(self.db.execute("SELECT original_loss FROM screened").fetchone(), (0,))
         self.settings["screen"] += 1
         self.assertFalse(screening(self.db, self.settings, "alice"))
         job.analyse(self.db)
@@ -361,6 +414,62 @@ class SearchTests(unittest.TestCase):
             launch.assert_called_once()
         self.assertEqual(self.engine.calls.count((0, None)), 1)
         self.assertEqual(load(self.db, self.attempt)[0], self.candidates)
+
+    def test_engine_variations_and_live_board_navigation(self):
+        self.settings["lines"] = 5
+        job = self.task(True)
+        job.key = profile(self.db, self.settings, "correction", self.engine.id["name"])
+        cached = Analysis(self.db, None, job.key, 1, 0, lambda: False)
+        dialog = Comparison(None, json.loads(job.key), cached.correction(self.candidates), self.candidates)
+        self.addCleanup(dialog.close)
+        dialog.follow(self.db, self.attempt, job)
+        self.assertFalse(dialog.moves)
+        search = Analysis(self.db, self.engine, job.key, 1, 0, lambda: False)
+        ranked = search.search(search.root)
+        job.save_report(self.db, cached.correction(self.candidates), False)
+        self.assertEqual(dialog.variations, ranked[:4])
+        self.assertEqual(dialog.tabs.currentIndex(), 0)
+        for rank, line in enumerate(ranked[:4]):
+            board = chess.Board()
+            dialog.moves[rank, 1].click()
+            board.push_uci(line["pv"][0])
+            self.assertEqual(dialog.fen, board.fen())
+            dialog.next.click()
+            board.push_uci(line["pv"][1])
+            self.assertEqual(dialog.fen, board.fen())
+            self.assertTrue(dialog.moves[rank, 2].isChecked())
+            self.assertFalse(dialog.next.isEnabled())
+            dialog.previous.click()
+            dialog.start.click()
+            self.assertEqual(dialog.fen, chess.STARTING_FEN)
+        self.assertEqual(len(self.engine.calls), 1)
+        dialog.moves[2, 2].click()
+        fen = dialog.fen
+        job.analyse(self.db)
+        self.assertEqual(dialog.fen, fen)
+        self.assertTrue(dialog.moves[2, 2].isChecked())
+        self.assertFalse(dialog.cursor.get_visible())
+        self.assertEqual(dialog.report["engine_lines"], ranked)
+        dialog.tabs.setCurrentIndex(1)
+        dialog.grid.selectRow(0)
+        self.assertEqual(dialog.fen, chess.STARTING_FEN)
+        self.assertTrue(dialog.cursor.get_visible())
+
+    def test_old_comparison_uses_saved_variations_without_engine(self):
+        self.task(True).analyse(self.db)
+        report = json.loads(self.db.execute("SELECT data FROM reports").fetchone()[0])
+        lines = report.pop("engine_lines")
+        self.db.execute("UPDATE reports SET data=?", (json.dumps(report),))
+
+        def check(dialog):
+            self.assertEqual(dialog.variations, lines)
+            self.assertEqual(len(lines), 2)
+            self.assertNotIn((2, 1), dialog.moves)
+
+        with patch.object(Comparison, "exec", check), patch("ctt64.review.run_engine") as launch:
+            compare(None, self.db, self.attempt)
+            launch.assert_not_called()
+        self.assertEqual(json.loads(self.db.execute("SELECT data FROM reports").fetchone()[0]), report)
 
     def test_original_game_progress_is_limited_to_comparison_horizon(self):
         self.db.execute("UPDATE games SET pgn=? WHERE id=1",

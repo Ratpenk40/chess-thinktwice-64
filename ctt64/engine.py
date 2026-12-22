@@ -132,8 +132,9 @@ class Analysis:
         second = lines[1]["score"] if len(lines) > 1 else None
         actual = self.move_score(self.root, lines, self.actual[0])
         with self.db:
-            self.db.execute("INSERT OR REPLACE INTO screened VALUES (?,?,?,?,?)",
-                            (self.key, self.game_id, self.ply, best, category(best, second, actual)))
+            self.db.execute("INSERT OR REPLACE INTO screened VALUES (?,?,?,?,?,?)",
+                            (self.key, self.game_id, self.ply, best, category(best, second, actual),
+                             loss(best, actual)))
 
     def path(self, moves, progress=None, label=""):
         board = self.root.copy()
@@ -163,7 +164,7 @@ class Analysis:
         ranked = self.search(self.root)
         actual = self.actual[0]
         report = dict(best=ranked[0]["score"] if ranked else None, legal=self.root.legal_moves.count(),
-                      ranking=[line["pv"][0] for line in ranked], actual=actual,
+                      ranking=[line["pv"][0] for line in ranked], engine_lines=ranked, actual=actual,
                       game_score=self.move_score(self.root, ranked, actual), choices=[], paths={})
         paths = {}
         horizon = 8
