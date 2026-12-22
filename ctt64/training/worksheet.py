@@ -3,8 +3,8 @@ from PySide6.QtCore import QRectF
 from PySide6.QtGui import QFont, QPainter
 from PySide6.QtSvg import QSvgRenderer
 
+from ctt64.library.sessions import encounter_text
 from .decision import context, game_heading, position
-from .sessions import encounter_text
 
 
 def draw_exam(printer, db, attempts, preceding):

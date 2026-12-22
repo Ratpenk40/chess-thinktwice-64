@@ -7,63 +7,27 @@ import chess.pgn
 from PySide6.QtCore import QTimer, Signal
 from PySide6.QtPrintSupport import QPrintPreviewDialog, QPrinter
 from PySide6.QtWidgets import (
-    QApplication, QButtonGroup, QCheckBox, QComboBox, QGridLayout, QGroupBox, QHBoxLayout,
-    QLabel, QLineEdit, QMessageBox, QPushButton, QRadioButton, QScrollArea, QSpinBox,
-    QVBoxLayout, QWidget,
+    QApplication, QButtonGroup, QCheckBox, QComboBox, QHBoxLayout,
+    QLabel, QLineEdit, QMessageBox, QPushButton, QScrollArea, QSpinBox,
+    QTreeWidget, QVBoxLayout, QWidget,
 )
 
-from .appearance import board_svg
-from .board import MoveBoard
-from .decision import context, game_heading, load, play, position, save, submit_exam, validate
-from .engine import EngineTask, options
-from .metrics import time_text
-from .review import compare
-from .sessions import clock_text, encounter_text, position_key
+from ctt64.analysis.engine import EngineTask, options
+from ctt64.analysis.metrics import time_text
+from ctt64.analysis.review import compare
+from ctt64.library.sessions import clock_text, encounter_text, position_key
+from ctt64.library.sync import player_preferences, save_preferences
+from ctt64.ui.appearance import board_svg
+from ctt64.ui.board import MoveBoard
+from .branches import branch_destination, draw_branches
+from .candidate import Candidate
+from .decision import blank, context, game_heading, load, play, position, save, submit_exam, validate
 from .worksheet import draw_exam
 
 
-class Candidate(QGroupBox):
-    record = Signal(object, object)
-
-    def __init__(self, number, data):
-        super().__init__(f"Candidate {number}")
-        layout = QVBoxLayout(self)
-        self.grid = QGridLayout()
-        layout.addLayout(self.grid)
-        self.final = QRadioButton("Final decision")
-        self.final.setChecked(data.get("final", number == 1))
-        self.grid.addWidget(self.final, 0, 0, 1, 2)
-        self.move = QLineEdit(data.get("move", ""), placeholderText="Move (SAN)")
-        self.reason = QLineEdit(data.get("reason", ""), placeholderText="Reason")
-        self.grid.addWidget(self.move, 1, 0)
-        self.grid.addWidget(self.reason, 1, 1)
-        self.lines = []
-        for line in data.get("lines", [("", "")]):
-            self.add_line(*line)
-        more = QPushButton("Add reply")
-        more.clicked.connect(lambda: self.add_line())
-        layout.addWidget(more)
-
-    def add_line(self, moves="", comment=""):
-        row = len(self.lines) + 2
-        line = QLineEdit(moves, placeholderText="Reply and continuation")
-        note = QLineEdit(comment, placeholderText="Line comment")
-        self.grid.addWidget(line, row, 0)
-        self.grid.addWidget(note, row, 1)
-        record = QPushButton("Record")
-        record.clicked.connect(lambda: self.record.emit(line, record))
-        self.grid.addWidget(record, row, 2)
-        self.lines.append((line, note))
-        if self.isVisible():
-            line.setFocus()
-
-    def answer(self):
-        return {
-            "final": self.final.isChecked(),
-            "move": self.move.text(),
-            "reason": self.reason.text(),
-            "lines": [[line.text(), note.text()] for line, note in self.lines],
-        }
+def position_label(number, answers):
+    state = "Blank" if all(blank(card) for card in answers) else "Answered"
+    return f"Position {number} · {state}"
 
 
 class Training(QWidget):
@@ -80,15 +44,19 @@ class Training(QWidget):
         candidates, self.elapsed, status = load(db, attempt)
         self.current = position(db, attempt)
         self.side = "White" if self.current.turn else "Black"
-        self.player, session, self.mode, self.seconds, self.delayed, game_id, self.paper = db.execute("""
-            SELECT player, session_id, mode, seconds, delayed, game_id, paper
+        self.player, session, self.mode, self.seconds, self.delayed, game_id, self.paper, settings = db.execute("""
+            SELECT player, session_id, mode, seconds, delayed, game_id, paper, settings
             FROM games JOIN attempts ON games.id=attempts.game_id JOIN sessions ON sessions.id=session_id
             WHERE attempts.id=?
         """, (attempt,)).fetchone()
-        rows = db.execute("SELECT id, coalesce(thinking_seconds, 0), status FROM timed_attempts WHERE session_id=? ORDER BY id",
+        rows = db.execute("SELECT id, coalesce(thinking_seconds, 0), status, candidates "
+                          "FROM timed_attempts WHERE session_id=? ORDER BY id",
                           (session,)).fetchall()
         self.attempts = [row[0] for row in rows]
         self.index = self.attempts.index(attempt)
+        settings = json.loads(settings or "{}")
+        self.ranked = settings.get("ranked", False)
+        self.strict = settings.get("strict", False)
         self.exam = self.delayed == 2
         self.quick = status == "draft" and len(rows) == 1 and self.mode == "Untimed" and not self.delayed
         self.prior = sum(row[1] for row in rows[:self.index])
@@ -98,14 +66,29 @@ class Training(QWidget):
         if self.delayed and status != "draft" and self.other_drafts:
             raise ValueError("Review unlocks after the session.")
         self.setWindowTitle(f"Chess ThinkTwice 64 · Session {session}")
+        self.setStyleSheet("""
+            QGroupBox { border: 1px solid palette(button); border-radius: 8px;
+                        margin-top: 10px; padding-top: 12px; font-weight: bold; }
+            QGroupBox::title { subcontrol-origin: margin; left: 12px; color: palette(link); }
+            QLineEdit, QComboBox { min-height: 29px; padding-left: 4px; }
+            QPushButton { background: palette(button); border-radius: 5px; padding: 7px 8px; }
+            QPushButton:checked, QPushButton#primary { background: palette(highlight);
+                color: palette(highlighted-text); font-weight: bold; }
+            QPushButton:focus { border: 1px solid palette(link); padding: 6px 7px; }
+            QScrollArea { border: none; }
+            QLabel#clock { font-size: 15px; font-weight: bold; }
+            QLabel#heading { color: palette(link); font-weight: bold; }
+        """)
         layout = QHBoxLayout(self)
+        layout.setSpacing(18)
         left = QVBoxLayout()
+        left.setSpacing(6)
         layout.addLayout(left)
         matchup = QLabel(game_heading(db, attempt))
         matchup.setWordWrap(True)
         left.addWidget(matchup)
         left.addWidget(QLabel(encounter_text(db, self.player, session, self.current)))
-        self.clock = QLabel()
+        self.clock = QLabel(objectName="clock")
         left.addWidget(self.clock)
         self.board = MoveBoard(self.current)
         self.board.played.connect(self.record_move)
@@ -125,12 +108,28 @@ class Training(QWidget):
         left.addStretch()
 
         right = QVBoxLayout()
+        right.setSpacing(10)
         layout.addLayout(right)
-        self.heading = QLabel()
+        self.heading = QLabel(objectName="heading")
+        self.heading.setWordWrap(True)
         right.addWidget(self.heading)
+        self.branches = QPushButton("Show as branches", checkable=True)
+        self.branches.setMinimumWidth(150)
+        toolbar = QHBoxLayout()
+        toolbar.addWidget(self.branches)
+        toolbar.addStretch()
+        right.addLayout(toolbar)
+        self.tree = QTreeWidget()
+        self.tree.setHeaderLabels(["My variations", "Reasons and comments"])
+        self.tree.setColumnWidth(0, 215)
+        self.tree.setIndentation(16)
+        self.tree.setMinimumHeight(180)
+        self.tree.setStyleSheet("QTreeWidget::item { padding: 4px; }")
+        self.tree.hide()
+        right.addWidget(self.tree)
         scroll = QScrollArea()
         scroll.setWidgetResizable(True)
-        scroll.setMinimumWidth(460)
+        scroll.setMinimumWidth(504)
         form = QWidget()
         scroll.setWidget(form)
         right.addWidget(scroll)
@@ -140,6 +139,9 @@ class Training(QWidget):
         self.cards = []
         for data in candidates or [{}]:
             self.add_candidate(data)
+        self.active_card = self.cards[0]
+        self.branches.toggled.connect(self.change_view)
+        self.tree.itemClicked.connect(self.visit_branch)
 
         self.message = QLabel()
         self.board.error.connect(self.message.setText)
@@ -151,13 +153,21 @@ class Training(QWidget):
         self.timer.timeout.connect(self.persist)
         self.update_clock(self.elapsed)
         if status == "draft":
+            self.branches.setChecked(player_preferences(db, self.player)["branches"])
+            if not sample:
+                leave = QPushButton("Save and exit")
+                leave.clicked.connect(self.close)
+                toolbar.addWidget(leave)
             with db:
                 db.execute("""UPDATE attempts SET first_seen_utc=datetime('now')
                               WHERE id=? AND status='draft' AND first_seen_utc IS NULL""", (attempt,))
                 if self.exam:
                     db.execute("UPDATE sessions SET current_attempt=? WHERE id=?", (attempt, session))
             self.heading.setText("Type moves in SAN or click Record to play a line on the board.")
-            actions = [("Add candidate", lambda: self.add_candidate({}))]
+            add = QPushButton("Add candidate")
+            add.clicked.connect(lambda: self.add_candidate({}))
+            toolbar.insertWidget(1, add)
+            actions = []
             if self.exam:
                 print_button = QPushButton("Print exam…")
                 print_button.clicked.connect(self.print_exam)
@@ -191,8 +201,9 @@ class Training(QWidget):
                 previous.clicked.connect(lambda: self.go_to(self.index - 1))
                 self.actions.addWidget(previous)
                 self.picker = QComboBox()
-                for number in range(1, len(rows) + 1):
-                    self.picker.addItem(f"Position {number}")
+                self.picker.setMinimumContentsLength(21)
+                for number, row in enumerate(rows, 1):
+                    self.picker.addItem(position_label(number, json.loads(row[3])))
                 self.picker.setCurrentIndex(self.index)
                 self.picker.activated.connect(self.go_to)
                 self.actions.addWidget(self.picker)
@@ -207,6 +218,8 @@ class Training(QWidget):
                                 ("Submit", lambda: self.persist("submitted"))])
             for label, callback in actions:
                 button = QPushButton(label)
+                if label in ("Submit", "Finish exam"):
+                    button.setObjectName("primary")
                 button.clicked.connect(callback)
                 self.actions.addWidget(button)
             self.started = time.monotonic()
@@ -216,8 +229,43 @@ class Training(QWidget):
             self.target = (game_id, self.current.ply())
             self.prepared_moves = None
             self.precompute(candidates)
+            if self.strict:
+                self.heading.setText("Strict calculation · Enter moves in SAN. The board stays fixed.")
+            elif self.ranked and all(blank(card) for card in candidates):
+                self.begin_recording(self.cards[0], 0, self.current.copy())
         else:
             self.show_summary(status)
+
+    def change_view(self, enabled):
+        self.branches.setText("Show written lines" if enabled else "Show as branches")
+        self.tree.setVisible(enabled)
+        self.refresh_tree()
+        try:
+            save_preferences(self.db, self.player, branches=enabled)
+        except sqlite3.Error as error:
+            self.message.setText(f"Could not save view preference: {error}")
+
+    def refresh_tree(self):
+        if self.recording:
+            self.show_recording_target()
+        if self.exam and self.timer.isActive():
+            answers = [card.answer() for card in self.cards]
+            self.picker.setItemText(self.index, position_label(self.index + 1, answers))
+        for card in self.cards:
+            card.setVisible(not self.branches.isChecked() or card is self.active_card)
+        if self.branches.isChecked():
+            draw_branches(self.tree, self.current, self.cards, self.active_card, self.board.position)
+
+    def visit_branch(self, node, column):
+        if self.recording:
+            self.stop_recording()
+        self.active_card = node.card
+        if not self.strict and node.path:
+            board = self.current.copy()
+            for move in node.path:
+                board.push(move)
+            self.begin_recording(node.card, node.row, board, exploring=True)
+        self.refresh_tree()
 
     def precompute(self, candidates):
         if not self.filename or not self.settings["path"] or not self.settings.get("precompute", True):
@@ -231,7 +279,7 @@ class Training(QWidget):
             return
         if moves:
             try:
-                validate(self.current, candidates)
+                validate(self.current, candidates, ranked=self.ranked)
             except ValueError:
                 if self.prepared_moves is not None:
                     return
@@ -242,15 +290,46 @@ class Training(QWidget):
         self.background.start()
 
     def add_candidate(self, data):
-        card = Candidate(len(self.cards) + 1, data)
+        if self.ranked and len(self.cards) >= 5:
+            self.message.setText("Up to 5 candidates. Edit an existing move.")
+            return
+        card = Candidate(len(self.cards) + 1, data, self.strict, self.ranked)
+        card.warning.connect(lambda message: self.message.setText(message))
         card.record.connect(self.record_line)
+        card.reorder.connect(self.rank_candidate)
         self.selection.addButton(card.final)
         self.rows.insertWidget(len(self.cards), card)
         self.cards.append(card)
+        self.active_card = card
+        card.edited.connect(self.refresh_tree)
+        card.typing.connect(self.stop_recording)
+        if self.ranked:
+            self.update_ranks()
         if self.isVisible():
+            if self.recording:
+                self.stop_recording()
+                self.begin_recording(card, 0, self.current.copy())
+            self.refresh_tree()
             card.move.setFocus()
 
+    def rank_candidate(self, delta):
+        card = self.sender()
+        index = self.cards.index(card)
+        self.cards.insert(index + delta, self.cards.pop(index))
+        self.rows.insertWidget(index + delta, card)
+        self.update_ranks()
+        self.refresh_tree()
+
+    def update_ranks(self):
+        self.cards[0].final.setChecked(True)
+        for index, card in enumerate(self.cards):
+            card.setTitle("1 · Final decision" if not index else f"{index + 1} · Candidate")
+            card.rank_controls.itemAt(1).widget().setEnabled(index > 0)
+            card.rank_controls.itemAt(2).widget().setEnabled(index < len(self.cards) - 1)
+
     def record_line(self, line, button):
+        if self.strict:
+            return
         if self.recording:
             previous = self.recording[1]
             self.stop_recording()
@@ -268,38 +347,84 @@ class Training(QWidget):
         except ValueError as error:
             self.message.setText(str(error))
             return
+        card = self.sender()
+        self.begin_recording(card, card.records.index(button), board)
+
+    def begin_recording(self, card, row, board, exploring=False):
+        if self.recording:
+            self.recording[2].setText("Record")
+            self.recording[1].setReadOnly(False)
+        self.active_card = card
+        self.exploring = exploring
+        move, line, button = card.move, card.lines[row][0], card.records[row]
         self.recording = move, line, button
         self.previous_text = []
-        move.setReadOnly(True)
-        line.setReadOnly(True)
+        move.setReadOnly(not self.ranked)
+        line.setReadOnly(not self.ranked)
         button.setText("Done")
         self.undo.show()
-        self.heading.setText("Drag a piece or click two squares. Click Done to return.")
         self.board.show_position(board)
         self.update_recording()
 
     def record_move(self, san):
-        move, line, _ = self.recording
-        field = line if move.text().strip() else move
-        text = field.text()
-        self.previous_text.append((field, text))
-        field.setText(text + (" " if text and not text[-1].isspace() else "") + san)
+        if self.ranked and self.board.position.ply() - self.current.ply() > 10:
+            self.board.position.pop()
+            self.board.show_position(self.board.position)
+            self.message.setText("Limit of 10 plies including the candidate. Undo or choose Done.")
+            return
+        if self.exploring:
+            card = self.active_card
+            board = self.board.position
+            first, *path = board.move_stack[self.current.ply():]
+            after = self.current.copy()
+            after.push(first)
+            row, text = branch_destination(after, tuple(path), card.answer()["lines"])
+            if row == len(card.lines):
+                card.add_line()
+                if row == len(card.lines):
+                    board.pop()
+                    self.board.show_position(board)
+                    return
+            self.begin_recording(card, row, board, exploring=text is None)
+            if text is None:
+                self.refresh_tree()
+                return
+            field = card.lines[row][0]
+        else:
+            move, line, _ = self.recording
+            field = line if move.text().strip() else move
+            text = field.text()
+            text += (" " if text and not text[-1].isspace() else "") + san
+        self.previous_text.append((field, field.text()))
+        field.setText(text)
         self.update_recording()
 
     def update_recording(self):
         self.undo.setEnabled(bool(self.previous_text))
         self.message.clear()
         self.side = "White" if self.board.position.turn else "Black"
+        if self.recording:
+            self.show_recording_target()
         self.update_clock(self.thinking_time())
+
+    def show_recording_target(self):
+        row = self.active_card.records.index(self.recording[2])
+        number = self.cards.index(self.active_card) + 1
+        self.heading.setText(f"Recording · Candidate {number}, line {row + 1} · Done resets the board")
 
     def undo_move(self):
         field, text = self.previous_text.pop()
         field.setText(text)
         self.board.position.pop()
+        if not self.previous_text and self.board.position.ply() > self.current.ply():
+            self.exploring = True
         self.board.show_position(self.board.position)
         self.update_recording()
+        self.refresh_tree()
 
     def stop_recording(self):
+        if not self.recording:
+            return
         move, line, button = self.recording
         self.recording = None
         move.setReadOnly(False)
@@ -433,7 +558,12 @@ class Training(QWidget):
             self.open_position(self.attempt)
 
     def show_summary(self, status):
-        self.heading.setText(f"{status.capitalize()} · Read-only summary")
+        self.branches.blockSignals(True)
+        self.branches.setChecked(False)
+        self.branches.hide()
+        self.tree.hide()
+        self.refresh_tree()
+        self.heading.setText(f"Overview · {status.capitalize()} · Read-only summary")
         self.message.clear()
         for field in self.findChildren(QLineEdit):
             field.setReadOnly(True)
@@ -513,7 +643,7 @@ class Training(QWidget):
             flags.addWidget(box)
         self.review.addLayout(flags)
 
-        analysis = QPushButton("Compare with Stockfish")
+        analysis = QPushButton("Compare with Stockfish", objectName="primary")
         analysis.clicked.connect(lambda: compare(self, self.db, self.attempt))
         self.actions.addWidget(analysis)
         if self.quick:

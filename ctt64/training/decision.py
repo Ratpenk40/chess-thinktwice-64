@@ -5,7 +5,7 @@ from datetime import date
 
 import chess.pgn
 
-from .sessions import LOCAL_PGN
+from ctt64.library.sessions import LOCAL_PGN
 
 
 def game_heading(db, attempt: int) -> str:
@@ -76,9 +76,12 @@ def blank(candidate: dict) -> bool:
                 any(text.strip() for line in candidate["lines"] for text in line))
 
 
-def validate(board: chess.Board, candidates: list) -> None:
+def validate(board: chess.Board, candidates: list, *, ranked=False) -> None:
     if sum(candidate["final"] for candidate in candidates) != 1:
         raise ValueError("Select one final decision.")
+    if ranked and (len(candidates) > 5 or not candidates[0]["final"]):
+        raise ValueError("Rank up to 5 candidates with your decision first.")
+    seen = set()
     for number, candidate in enumerate(candidates, 1):
         label = f"Candidate {number}"
         move = candidate["move"].strip()
@@ -89,12 +92,19 @@ def validate(board: chess.Board, candidates: list) -> None:
 
         after = board.copy()
         play(after, move, label)
+        if ranked and after.peek() in seen:
+            raise ValueError(f"{label}: add replies to the existing candidate for this move.")
+        seen.add(after.peek())
+        if ranked and len(candidate["lines"]) > 3:
+            raise ValueError(f"{label}: use up to 3 continuations.")
         for row, (line, comment) in enumerate(candidate["lines"], 1):
             location = f"{label}, line {row}"
             if comment.strip() and not line.strip():
                 raise ValueError(f"{location}: enter the reply.")
             continuation = after.copy()
             for index, san in enumerate(line.split(), 1):
+                if ranked and index >= 10:
+                    raise ValueError(f"{location}: limit of 10 plies including the candidate.")
                 play(continuation, san, f"{location}, move {index}")
 
 
@@ -104,9 +114,15 @@ def load(db: sqlite3.Connection, attempt: int):
     return json.loads(row[0]), row[1], row[2]
 
 
+def validate_answer(db, attempt, candidates):
+    settings, = db.execute("""SELECT settings FROM sessions JOIN attempts ON session_id=sessions.id
+                              WHERE attempts.id=?""", (attempt,)).fetchone()
+    validate(position(db, attempt), candidates, ranked=json.loads(settings or "{}").get("ranked", False))
+
+
 def save(db, attempt: int, candidates: list, elapsed: float, status: str, *, paper=False) -> bool:
     if status == "submitted":
-        validate(position(db, attempt), candidates)
+        validate_answer(db, attempt, candidates)
     column = "paper_seconds" if paper else "elapsed"
     if paper and elapsed == 0:
         elapsed = None
@@ -133,7 +149,7 @@ def submit_exam(db: sqlite3.Connection, attempts: list[int], confirm) -> bool:
                 skipped += 1
                 status = "skipped"
             else:
-                validate(position(db, attempt), cards)
+                validate_answer(db, attempt, cards)
                 status = "submitted"
                 if seconds is None:
                     missing += 1

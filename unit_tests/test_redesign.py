@@ -12,13 +12,13 @@ from unittest.mock import Mock, patch
 from PySide6.QtCore import QObject, Signal
 from PySide6.QtWidgets import QApplication, QLabel, QMessageBox, QPushButton
 
-from ctt64.__main__ import Home
-from ctt64.decision import save
-from ctt64.engine import EngineTask, options
-from ctt64.install import install_stockfish
-from ctt64.screen import Screen, preparation_batch
-from ctt64.sessions import CATEGORIES, start_session
-from ctt64.sync import import_pgn, initialize
+from ctt64.ui.home import Home
+from ctt64.training.decision import save
+from ctt64.analysis.engine import EngineTask, options
+from ctt64.analysis.install import install_stockfish
+from ctt64.analysis.screen import Screen, preparation_batch
+from ctt64.library.sessions import CATEGORIES, start_session
+from ctt64.library.sync import import_pgn, initialize
 from unit_tests.test_engine import SyntheticEngine
 
 
@@ -70,8 +70,8 @@ class RedesignTests(unittest.TestCase):
         home.skip.setValue(0)
         home.path = "synthetic.db"
         worker = Worker()
-        with patch("ctt64.__main__.EngineTask", return_value=worker), \
-             patch("ctt64.__main__.options", return_value={"path": "mock", "precompute": True}):
+        with patch("ctt64.ui.home.EngineTask", return_value=worker), \
+             patch("ctt64.ui.home.options", return_value={"path": "mock", "precompute": True}):
             import_pgn(self.db, "1. e4 e5 *", False)
             home.player.setCurrentText("local pgn")
             home.prepare_positions()
@@ -113,7 +113,7 @@ class RedesignTests(unittest.TestCase):
         self.addCleanup(dialog.close)
         install = next((b for b in dialog.findChildren(QPushButton) if b.text().startswith("Install Stockfish")), None)
         self.assertIsNotNone(install)
-        with patch("ctt64.install.install_stockfish") as download:
+        with patch("ctt64.analysis.install.install_stockfish") as download:
             install.click()
             self.assertTrue(dialog.installer.wait(5000))
             self.app.processEvents()
@@ -249,7 +249,7 @@ class RedesignTests(unittest.TestCase):
         home = self.home
         home.player.setCurrentText("local pgn")
         home.skip.setValue(0)
-        with patch("ctt64.__main__.screening", return_value={(1, 0): (300, "Other")}), \
+        with patch("ctt64.ui.home.screening", return_value={(1, 0): (300, "Other")}), \
              patch.object(QMessageBox, "question", return_value=QMessageBox.Yes) as confirm:
             home.choose_preset("Exam", start=True)
         self.addCleanup(home.training.close)
@@ -276,7 +276,7 @@ class RedesignTests(unittest.TestCase):
         comparison.setParent(self.app)
         self.addCleanup(comparison.setParent, None)
         with patch.object(comparison, "isRunning", return_value=True), \
-             patch("ctt64.__main__.options", return_value={"path": "mock"}), \
+             patch("ctt64.ui.home.options", return_value={"path": "mock"}), \
              patch.object(EngineTask, "start") as launch:
             home.prepare.click()
             launch.assert_not_called()
@@ -315,7 +315,7 @@ class RedesignTests(unittest.TestCase):
         home.player.setCurrentText("local pgn")
         home.skip.setValue(0)
         home.path = "synthetic.db"
-        with patch("ctt64.__main__.options", return_value={"path": "mock"}), \
+        with patch("ctt64.ui.home.options", return_value={"path": "mock"}), \
              patch.object(EngineTask, "start") as launch:
             home.worker = Mock(result="Cancelled. Completed months were saved.")
             home.finish_sync()

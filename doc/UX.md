@@ -6,7 +6,7 @@ The player should be able to start thinking about chess before learning how to c
 
 Keep the active player visible in the sidebar. Offer Home, New session, History, Statistics and Settings outside training. A player can choose a saved collection or enter a Chess.com name. Update drafts, history, progress and preferences together. Keep local PGN and demo collections distinct from online accounts.
 
-Use a dark charcoal surface with green accents and a warm board, or light surfaces with blue accents and a cool board. Provide a light/dark switch. Pair color with labels, visible focus, selection marks and keyboard access. Hide the sidebar during calculation. There is no separate focus mode.
+Use a dark charcoal surface and a warm board, or light surfaces and a cool board. Keep the transparent CTT64 logo on the sidebar. Use muted cyan and violet accents for selection and focus. Provide a light/dark switch. Pair color with labels, visible focus, selection marks and keyboard access. Hide the sidebar during calculation. There is no separate focus mode.
 
 ## First visit and Home
 

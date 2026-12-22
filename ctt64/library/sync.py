@@ -12,7 +12,7 @@ from urllib.request import Request, urlopen
 
 import chess.pgn
 
-from .metrics import loss
+from ctt64.analysis.metrics import loss
 from .sessions import LOCAL_PGN, category, index_game
 
 
@@ -47,7 +47,8 @@ def initialize(db: sqlite3.Connection):
         );
         CREATE TABLE IF NOT EXISTS selection (id INTEGER PRIMARY KEY, player TEXT NOT NULL);
         CREATE TABLE IF NOT EXISTS player_preferences (
-            player TEXT PRIMARY KEY, dark_mode INTEGER NOT NULL
+            player TEXT PRIMARY KEY, dark_mode INTEGER NOT NULL,
+            strict INTEGER NOT NULL DEFAULT 0, branches INTEGER NOT NULL DEFAULT 0
         );
         CREATE TABLE IF NOT EXISTS engine_options (id INTEGER PRIMARY KEY, settings TEXT);
         CREATE TABLE IF NOT EXISTS engines (binary TEXT PRIMARY KEY, version TEXT);
@@ -86,6 +87,11 @@ def initialize(db: sqlite3.Connection):
             db.execute("BEGIN")
             db.execute("ALTER TABLE reports ADD COLUMN complete INTEGER NOT NULL DEFAULT 1")
             db.execute("ALTER TABLE reports ADD COLUMN updated_utc TEXT")
+    preference_columns = {row[1] for row in db.execute("PRAGMA table_info(player_preferences)")}
+    if "strict" not in preference_columns:
+        db.execute("ALTER TABLE player_preferences ADD COLUMN strict INTEGER NOT NULL DEFAULT 0")
+    if "branches" not in preference_columns:
+        db.execute("ALTER TABLE player_preferences ADD COLUMN branches INTEGER NOT NULL DEFAULT 0")
     session_columns = {row[1] for row in db.execute("PRAGMA table_info(sessions)")}
     if "paper" not in session_columns:
         db.execute("ALTER TABLE sessions ADD COLUMN paper INTEGER NOT NULL DEFAULT 0")
@@ -118,6 +124,23 @@ def initialize(db: sqlite3.Connection):
         SELECT attempts.*, CASE WHEN paper THEN paper_seconds ELSE elapsed END AS thinking_seconds
         FROM attempts JOIN sessions ON sessions.id=session_id
     """)
+
+
+def player_preferences(db, player: str) -> dict[str, bool]:
+    row = db.execute("SELECT dark_mode, strict, branches FROM player_preferences WHERE player=?",
+                     (player,)).fetchone()
+    dark, strict, branches = row or (True, False, False)
+    return dict(dark_mode=bool(dark), strict=bool(strict), branches=bool(branches))
+
+
+def save_preferences(db, player: str, *, dark_mode=None, strict=None, branches=None):
+    with db:
+        db.execute("""
+            INSERT INTO player_preferences(player, dark_mode, strict, branches)
+            VALUES (:player, coalesce(:dark, 1), coalesce(:strict, 0), coalesce(:branches, 0))
+            ON CONFLICT(player) DO UPDATE SET dark_mode=coalesce(:dark, dark_mode),
+                strict=coalesce(:strict, strict), branches=coalesce(:branches, branches)
+        """, dict(player=player, dark=dark_mode, strict=strict, branches=branches))
 
 
 def fetch(url: str, key: str) -> list:

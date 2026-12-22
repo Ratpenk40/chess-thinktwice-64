@@ -5,10 +5,10 @@ from unittest.mock import Mock, patch
 from PySide6.QtGui import QPalette
 from PySide6.QtWidgets import QApplication, QCheckBox, QLabel, QMessageBox, QPushButton
 
-from ctt64.__main__ import Home
-from ctt64.decision import load, save
-from ctt64.sessions import start_session
-from ctt64.sync import initialize, sync
+from ctt64.ui.home import Home
+from ctt64.training.decision import load, save
+from ctt64.library.sessions import start_session
+from ctt64.library.sync import initialize, sync
 from unit_tests.test_sync import ALL, JAN, game
 
 
@@ -22,7 +22,7 @@ class MultipleSessionTests(unittest.TestCase):
         self.addCleanup(self.db.close)
         initialize(self.db)
         games = [game("a"), game("b", pgn="1. d4 d5 2. c4 e6 1-0")]
-        with patch("ctt64.sync.fetch", side_effect=[[JAN], games, [JAN], games]):
+        with patch("ctt64.library.sync.fetch", side_effect=[[JAN], games, [JAN], games]):
             for player in ("alice", "bob"):
                 sync(self.db, player, *ALL, Mock(), lambda: False)
 

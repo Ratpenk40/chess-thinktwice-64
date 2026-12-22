@@ -11,10 +11,10 @@ from urllib.error import HTTPError, URLError
 import chess
 from PySide6.QtWidgets import QApplication, QComboBox, QDialog, QLabel, QMessageBox, QPlainTextEdit
 
-from ctt64.__main__ import Home, date_range
-from ctt64.decision import context, game_heading, load, position, save
-from ctt64.sessions import LOCAL_PGN, draw, eligible, start_session
-from ctt64.sync import import_pgn, initialize, sync
+from ctt64.ui.home import Home, date_range
+from ctt64.training.decision import context, game_heading, load, position, save
+from ctt64.library.sessions import LOCAL_PGN, draw, eligible, start_session
+from ctt64.library.sync import import_pgn, initialize, sync
 
 
 JAN = "https://api.chess.com/pub/player/alice/games/2024/01"
@@ -35,7 +35,7 @@ class SyncTests(unittest.TestCase):
         self.db = sqlite3.connect(":memory:")
         self.addCleanup(self.db.close)
         initialize(self.db)
-        mock = patch("ctt64.sync.fetch")
+        mock = patch("ctt64.library.sync.fetch")
         self.addCleanup(mock.stop)
         self.fetch = mock.start()
 
@@ -130,7 +130,7 @@ class SyncTests(unittest.TestCase):
         home.first.setText("1959-09-12")
         home.last.setText("1959-09-12")
         self.assertEqual(draw(home.pool, 1), [(1, 1)])
-        with patch("ctt64.__main__.screening", return_value={(1, 1): (-40, "Blunder")}):
+        with patch("ctt64.ui.home.screening", return_value={(1, 1): (-40, "Blunder")}):
             home.refresh()
             with patch.object(QMessageBox, "question", return_value=QMessageBox.Yes):
                 home.train.click()
@@ -168,7 +168,7 @@ class SyncTests(unittest.TestCase):
         self.assertIn("/a%2Fb%3F%23/", self.fetch.call_args.args[0])
 
     def test_rollover_and_empty_range(self):
-        with patch("ctt64.sync.datetime", wraps=datetime) as clock:
+        with patch("ctt64.library.sync.datetime", wraps=datetime) as clock:
             clock.now.return_value = datetime(2024, 1, 25, tzinfo=timezone.utc)
             self.run_sync([JAN], [game("a")])
             self.assertIn("1 existing", self.run_sync([JAN], [game("a")]))

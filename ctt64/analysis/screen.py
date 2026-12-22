@@ -10,10 +10,10 @@ from PySide6.QtWidgets import (
     QVBoxLayout, QWidget,
 )
 
+from ctt64.library.sessions import CATEGORIES
 from .engine import EngineTask, default_engine, options, screening, stockfish_path
 from .install import InstallThread
 from .metrics import numeric
-from .sessions import CATEGORIES
 
 DEFAULT_BOUNDS = (-300, 300)  # Centipawns
 

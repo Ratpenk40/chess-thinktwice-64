@@ -38,6 +38,15 @@ def decision_metrics(report):
         required = min(k, report["legal"])
         result[k] = final["move"] in ranks[:required] if len(ranks) >= required else None
 
+    moves = {choice["move"] for choice in report["choices"] if choice.get("move")}
+    result["candidate_count"] = len(moves)
+    result["considered"] = ranks[0] in moves if ranks else None
+    scores = [choice.get("score") for choice in report["choices"]]
+    best_candidate = max(scores) if all(map(numeric, scores)) else None
+    result["selected_best"] = candidate == best_candidate if best_candidate is not None else None
+    result["generation_loss"] = loss(report["best"], best_candidate)
+    result["ranking_loss"] = loss(best_candidate, candidate)
+
     # One edge per distinct prefix, even if several continuations share it.
     seen = set()
     result.update(player=[], opponent=[], first=[])

@@ -4,7 +4,7 @@ import sys
 
 import chess
 
-from .metrics import loss, numeric
+from ctt64.analysis.metrics import loss, numeric
 
 
 PHASES = ("Opening", "Middlegame", "Endgame")

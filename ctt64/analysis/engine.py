@@ -10,9 +10,9 @@ import chess.engine
 import chess.pgn
 from PySide6.QtCore import QCoreApplication, QStandardPaths, QThread, Signal
 
-from .decision import load
+from ctt64.library.sessions import category
+from ctt64.training.decision import load
 from .metrics import decision_metrics, loss, player_score
-from .sessions import category
 
 
 def stockfish_path():

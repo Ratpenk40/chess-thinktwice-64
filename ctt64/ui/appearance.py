@@ -8,17 +8,18 @@ from PySide6.QtWidgets import QApplication, QWidget
 def apply_theme(home: QWidget, dark: bool):
     palette = QPalette()
     for role, night, day in (
-        (QPalette.Window, "#151917", "#f8f9fc"),
-        (QPalette.Base, "#202723", "#ffffff"),
-        (QPalette.Button, "#2a332d", "#e9eff8"),
-        (QPalette.Highlight, "#97d9a3", "#2460bc"),
-        (QPalette.HighlightedText, "#112818", "#ffffff"),
-        (QPalette.PlaceholderText, "#aebbb4", "#586979"),
+        (QPalette.Window, "#14171e", "#f6f7fb"),
+        (QPalette.Base, "#1d212c", "#ffffff"),
+        (QPalette.Button, "#2b3040", "#e6eaf4"),
+        (QPalette.Highlight, "#78d7e3", "#17667c"),
+        (QPalette.HighlightedText, "#0e2630", "#ffffff"),
+        (QPalette.Link, "#b7a5fa", "#65509e"),
+        (QPalette.PlaceholderText, "#adb6c7", "#596275"),
     ):
         palette.setColor(role, QColor(night if dark else day))
     for role in (QPalette.WindowText, QPalette.Text, QPalette.ButtonText):
-        palette.setColor(role, QColor("#f2f5f3" if dark else "#172736"))
-        palette.setColor(QPalette.Disabled, role, QColor("#929e96" if dark else "#687788"))
+        palette.setColor(role, QColor("#eef1f8" if dark else "#1c2437"))
+        palette.setColor(QPalette.Disabled, role, QColor("#939caf" if dark else "#687288"))
     # Qt resolves palette() when it applies the style sheet to each widget.
     home.setStyleSheet("")
     QApplication.setPalette(palette)
@@ -34,11 +35,11 @@ def apply_theme(home: QWidget, dark: bool):
         #sidebar QPushButton:checked, QPushButton#primary:enabled {
             background: palette(highlight); color: palette(highlighted-text); font-weight: bold;
         }
-        QPushButton:focus { border: 1px solid palette(text); padding: 7px 13px; }
+        QPushButton:focus { border: 1px solid palette(link); padding: 7px 13px; }
     """)
 
 
-def board_svg(board: chess.Board, orientation: chess.Color, *, lastmove=None, fill=None) -> bytes:
+def board_svg(board: chess.Board, orientation: chess.Color, *, lastmove=None, fill=None, arrows=()) -> bytes:
     dark = QApplication.palette().window().color().lightness() < 128
     colors = {
         "square light": "#f2d7b0" if dark else "#ebf0f4",
@@ -47,4 +48,4 @@ def board_svg(board: chess.Board, orientation: chess.Color, *, lastmove=None, fi
         "square dark lastmove": "#a9ad61" if dark else "#68aaac",
     }
     return chess.svg.board(board, orientation=orientation, colors=colors,
-                           lastmove=lastmove, fill=fill or {}).encode()
+                           lastmove=lastmove, fill=fill or {}, arrows=arrows).encode()

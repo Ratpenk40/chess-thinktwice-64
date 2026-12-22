@@ -13,12 +13,12 @@ from PySide6.QtWidgets import (
     QApplication, QCheckBox, QComboBox, QDialog, QLabel, QMessageBox, QPushButton, QTableWidget,
 )
 
-from ctt64.__main__ import Home
-from ctt64.decision import load, position
-from ctt64.sessions import draw, eligible, index_game, phase, position_key, start_session
-from ctt64.sync import initialize
-from ctt64.training import Training
-from ctt64.worksheet import draw_exam
+from ctt64.ui.home import Home
+from ctt64.training.decision import load, position
+from ctt64.library.sessions import draw, eligible, index_game, phase, position_key, start_session
+from ctt64.library.sync import initialize
+from ctt64.training.window import Training
+from ctt64.training.worksheet import draw_exam
 
 
 class SessionTests(unittest.TestCase):
@@ -115,7 +115,7 @@ class SessionTests(unittest.TestCase):
         self.assertEqual(self.db.execute("SELECT seconds FROM sessions").fetchone(), (0,))
         home.training.close()
 
-    @patch("ctt64.training.time.monotonic")
+    @patch("ctt64.training.window.time.monotonic")
     def test_per_position_overtime_review_and_resume(self, now):
         home = self.home
         home.feedback.setCurrentIndex(0)
@@ -158,7 +158,7 @@ class SessionTests(unittest.TestCase):
         self.assertEqual(reopened.training.cards[0].reason.text(), "draft")
         reopened.training.close()
 
-    @patch("ctt64.training.time.monotonic")
+    @patch("ctt64.training.window.time.monotonic")
     def test_delayed_shared_and_no_feedback_leak(self, now):
         now.return_value = 0
         home = self.home
@@ -204,7 +204,7 @@ class SessionTests(unittest.TestCase):
         window.cards[0].move.setText("e4")
         window.history.setCurrentIndex(0)
         with patch.object(QPrintPreviewDialog, "exec", lambda dialog: dialog.paintRequested.emit(dialog.printer())), \
-                patch("ctt64.training.draw_exam") as render:
+                patch("ctt64.training.window.draw_exam") as render:
             next(b for b in window.findChildren(QPushButton) if b.text().startswith("Print exam")).click()
             self.assertEqual(render.call_args.args[1:], (self.db, window.attempts, 0))
         cards, _, status = load(self.db, window.attempt)
@@ -213,7 +213,7 @@ class SessionTests(unittest.TestCase):
 
         pdf = QBuffer()
         pdf.open(QIODevice.ReadWrite)
-        with patch("ctt64.worksheet.chess.svg.board", wraps=chess.svg.board) as diagram:
+        with patch("ctt64.training.worksheet.chess.svg.board", wraps=chess.svg.board) as diagram:
             draw_exam(QPdfWriter(pdf), self.db, window.attempts, 0)
         self.assertEqual([call.args[0].fen() for call in diagram.call_args_list],
                          [position(self.db, a).fen() for a in window.attempts])
@@ -222,7 +222,7 @@ class SessionTests(unittest.TestCase):
         document.load(pdf)
         self.assertEqual(document.pageCount(), 3)
 
-    @patch("ctt64.training.time.monotonic")
+    @patch("ctt64.training.window.time.monotonic")
     def test_paper_exam_keeps_handwritten_times_separate_from_typing(self, now):
         home = self.home
         home.size_input.setValue(2)
@@ -290,7 +290,7 @@ class SessionTests(unittest.TestCase):
         self.assertIn("Seen in 2 other sessions", [label.text() for label in window.findChildren(QLabel)])
         window.close()
 
-    @patch("ctt64.training.time.monotonic")
+    @patch("ctt64.training.window.time.monotonic")
     def test_exam_revisit_resume_and_finish(self, now):
         home = self.home
         home.feedback.setCurrentIndex(2)
@@ -337,7 +337,7 @@ class SessionTests(unittest.TestCase):
         self.assertFalse(home.training.timer.isActive())
         home.training.close()
 
-    @patch("ctt64.training.time.monotonic")
+    @patch("ctt64.training.window.time.monotonic")
     def test_exam_per_position_and_conflicting_submission(self, now):
         home = self.home
         home.feedback.setCurrentIndex(2)

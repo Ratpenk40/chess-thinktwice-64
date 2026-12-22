@@ -13,11 +13,29 @@ from PySide6.QtWidgets import (
     QPushButton, QTableWidget, QTableWidgetItem, QTabWidget, QToolButton, QVBoxLayout, QWidget,
 )
 
-from .appearance import board_svg
-from .decision import load
+from ctt64.training.decision import load
+from ctt64.ui.appearance import board_svg
+from .correction import Branches, LinkedLines, Overview
 from .engine import comparison_preview, saved_comparison
 from .metrics import decision_metrics, numeric, score_text, summary_from_metrics, time_text
 from .screen import run_engine
+
+
+def plot_values(mode, points, best):
+    """Scores already use the training player's perspective, including on replies."""
+    values = []
+    for ply, point in enumerate(points):
+        score = point["score"]
+        value = math.nan
+        if numeric(score):
+            if mode == "Evaluation":
+                value = score / 100
+            elif mode == "Delta" and ply < len(best) and numeric(best[ply]["score"]):
+                value = score - best[ply]["score"]
+            elif mode == "Heatmap" and ply and numeric(points[ply - 1]["score"]):
+                value = score - points[ply - 1]["score"]
+        values.append(value)
+    return values
 
 
 def table(headers):
@@ -120,32 +138,46 @@ def depth_label(config):
 
 
 def compare(parent, db, attempt):
-    # Allow time for the first Matplotlib import within the 15-second preview target.
-    deadline = time.monotonic() + 12
     candidates, _, status = load(db, attempt)
     if status not in ("submitted", "skipped"):
         return
-    saved = saved_comparison(db, attempt)
-    task = None
-    if not saved:
-        target = db.execute("SELECT game_id, ply FROM attempts WHERE id=?", (attempt,)).fetchone()
-        task = run_engine(parent, db, [target], attempt, deadline)
-        saved = saved_comparison(db, attempt)
-    if saved:
-        config, report = saved
-    elif task and task.key:
-        config, report = comparison_preview(db, task.key, target, candidates if status == "submitted" else [])
-    else:
+    reviewable = db.execute("""
+        SELECT game_id, ply, settings FROM sessions JOIN attempts ON session_id=sessions.id
+        WHERE attempts.id=? AND (delayed=0 OR NOT EXISTS (
+            SELECT 1 FROM attempts AS other WHERE other.session_id=sessions.id AND other.status='draft'
+        ))
+    """, (attempt,)).fetchone()
+    if not reviewable:
         return
-    dialog = Comparison(parent, config, report, candidates)
-    if task and not saved:
-        dialog.follow(db, attempt, task)
-    dialog.exec()
-    dialog.deleteLater()
+    game_id, ply, settings = reviewable
+    target = game_id, ply
+    ranked = json.loads(settings or "{}").get("ranked", False)
+    while True:
+        saved = saved_comparison(db, attempt)
+        task = None
+        if not saved:
+            # Allow time for the first Matplotlib import within the 15-second preview target.
+            task = run_engine(parent, db, [target], attempt, time.monotonic() + 12)
+            saved = saved_comparison(db, attempt)
+        if saved:
+            config, report = saved
+        else:
+            # An empty profile has no cached scores. The game and answer are still reviewable.
+            key = task.key if task and task.key else "{}"
+            config, report = comparison_preview(db, key, target, candidates if status == "submitted" else [])
+        dialog = Comparison(parent, config, report, candidates, ranked=ranked)
+        if task and not saved:
+            dialog.follow(db, attempt, task)
+        result = dialog.exec()
+        dialog.deleteLater()
+        if result != Comparison.Retry:
+            return
 
 
 class Comparison(QDialog):
-    def __init__(self, parent, config, report, candidates):
+    Retry = 2
+
+    def __init__(self, parent, config, report, candidates, *, ranked=False):
         super().__init__(parent)
         os.environ.setdefault("MPLCONFIGDIR", QStandardPaths.writableLocation(QStandardPaths.CacheLocation))
         from matplotlib.backends.backend_qtagg import FigureCanvasQTAgg
@@ -162,13 +194,36 @@ class Comparison(QDialog):
         layout = QVBoxLayout(self)
         header = QHBoxLayout()
         layout.addLayout(header)
-        header.addWidget(QLabel(f"{config['version']}   ·   {depth_label(config)}   ·   "
-                                f"{'White' if self.color else 'Black'} perspective"))
-        self.progress = QLabel("Analysis complete")
+        engine = f"{config['version']}   ·   {depth_label(config)}" if config else "Offline"
+        header.addWidget(QLabel(f"{engine}   ·   {'White' if self.color else 'Black'} perspective"))
+        self.progress = QLabel("Analysis complete" if config else "Analysis unavailable. Check Stockfish in Settings.")
+        self.progress.setWordWrap(True)
         self.progress.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
         header.addWidget(self.progress, 1)
+        self.retry = QToolButton(text="Retry analysis")
+        self.retry.clicked.connect(lambda: self.done(self.Retry))
+        self.retry.setVisible(not config)
+        header.addWidget(self.retry)
+        self.views = QTabWidget()
+        self.views.setStyleSheet("""
+            QTabBar::tab { padding: 7px 12px; border-bottom: 2px solid transparent; }
+            QTabBar::tab:selected { border-color: palette(highlight); font-weight: bold; }
+            QLabel#heading { font-size: 20px; font-weight: bold; }
+            QLabel#section { font-size: 16px; font-weight: bold; }
+            QTreeWidget::item { padding: 6px 4px; }
+            QTreeWidget::item:selected { background: palette(highlight); color: palette(highlighted-text); }
+            QHeaderView::section { padding: 5px; }
+        """)
+        layout.addWidget(self.views)
+        self.overview = Overview(self.root, candidates, ranked)
+        self.overview.refresh(report)
+        self.views.addTab(self.overview, "Overview")
+        details = QWidget()
+        self.views.addTab(details, "Analysis details")
+        layout = QVBoxLayout(details)
         self.selector = QComboBox()
         self.entries = []
+        comments = {}
         initial = 0
         for choice_index, choice in enumerate(report["choices"]):
             candidate = candidates[choice["index"]]
@@ -178,7 +233,14 @@ class Comparison(QDialog):
                 self.selector.addItem(f"{kind} · {candidate['move']} · {name}")
                 if choice["final"] and index == 0:
                     initial = len(self.entries)
-                self.entries.append((choice_index, name, notes[index] if notes else ""))
+                note = notes[index] if notes else ""
+                self.entries.append((choice_index, name, note))
+                comments[name] = " · ".join(part for part in (candidate["reason"], note) if part)
+        self.branches = Branches(self.color, comments)
+        self.branches.refresh(report)
+        self.views.insertTab(1, self.branches, "Branches")
+        self.linked = LinkedLines(self.color, report, comments)
+        self.views.insertTab(2, self.linked, "Compare")
         self.selector.setCurrentIndex(initial)
         self.selector.setVisible(bool(self.entries))
         layout.addWidget(self.selector)
@@ -211,12 +273,41 @@ class Comparison(QDialog):
         self.next.setToolTip("Next move (Right)")
         self.next.clicked.connect(lambda: self.step(1))
         controls.addWidget(self.next)
-        QShortcut(Qt.Key_Left, self, activated=lambda: self.step(-1))
-        QShortcut(Qt.Key_Right, self, activated=lambda: self.step(1))
+        QShortcut(Qt.Key_Left, details, activated=lambda: self.step(-1))
+        QShortcut(Qt.Key_Right, details, activated=lambda: self.step(1))
         self.canvas = FigureCanvasQTAgg(Figure(figsize=(6, 3), layout="constrained"))
         self.axes = self.canvas.figure.subplots()
-        self.canvas.mpl_connect("pick_event", self.pick)
-        top.addWidget(self.canvas, 1)
+        self.ply = 0
+        self.selected_line = None
+        self.canvas.mpl_connect("button_press_event", self.pick)
+        self.canvas.setToolTip("Click a point to follow a line. Click again to cycle through overlapping lines.")
+        plots = QVBoxLayout()
+        top.addLayout(plots, 1)
+        controls = QHBoxLayout()
+        plots.addLayout(controls)
+        self.plot_mode = QComboBox()
+        self.plot_mode.setAccessibleName("Plot")
+        self.plot_mode.addItems(["Evaluation", "Delta", "Heatmap"])
+        self.plot_mode.currentTextChanged.connect(self.draw_plot)
+        controls.addWidget(self.plot_mode)
+        self.toggles = {}
+        dark = self.palette().window().color().lightness() < 128
+        self.colors = (["#60d6e5", "#beabff", "#83d8b3", "#f8b979"] if dark else
+                       ["#006985", "#7046a7", "#177047", "#a94c11"])
+        roles = ["Entered", "Candidate + best"] if self.entries else []
+        for role, color in zip(roles + ["Best play", "Original game"], self.colors):
+            toggle = QToolButton(text=role, checkable=True, checked=True)
+            toggle.setStyleSheet("QToolButton {padding: 5px; border: 1px solid palette(mid); border-radius: 4px;}"
+                                 "QToolButton:checked {background: palette(base); color: " + color +
+                                 "; border-bottom: 3px solid " + color + "; padding-bottom: 3px;}")
+            toggle.toggled.connect(self.draw_plot)
+            controls.addWidget(toggle)
+            self.toggles[role] = toggle
+        controls.addStretch()
+        plots.addWidget(self.canvas, 1)
+        self.readout = QLabel()
+        self.readout.setAlignment(Qt.AlignCenter)
+        plots.addWidget(self.readout)
         self.tabs = QTabWidget()
         layout.addWidget(self.tabs)
         lines = QWidget()
@@ -239,9 +330,9 @@ class Comparison(QDialog):
         copy.clicked.connect(lambda: QApplication.clipboard().setText(self.fen))
         actions = QHBoxLayout()
         actions.addWidget(copy)
-        self.cancel = QPushButton("Stop analysis")
+        self.cancel = QToolButton(text="Stop analysis")
         self.cancel.hide()
-        actions.addWidget(self.cancel)
+        header.addWidget(self.cancel)
         layout.addLayout(actions)
         self.selector.currentIndexChanged.connect(self.plot)
         self.plot(initial)
@@ -289,6 +380,7 @@ class Comparison(QDialog):
         self.attempt = attempt
         self.task = task
         self.progress.setText("Analysing · Scores update automatically")
+        self.retry.hide()
         self.cancel.show()
         self.cancel.clicked.connect(task.cancel)
         task.progress.connect(self.progress.setText)
@@ -304,6 +396,7 @@ class Comparison(QDialog):
         self.refresh()
         self.cancel.hide()
         self.progress.setText(self.task.message)
+        self.retry.setVisible(not saved_comparison(self.db, self.attempt))
 
     def refresh(self):
         saved = saved_comparison(self.db, self.attempt, active_profile=self.task.key)
@@ -318,6 +411,10 @@ class Comparison(QDialog):
         horizontal = self.grid.horizontalScrollBar().value()
         active = self.engine_rank, self.ply
         self.report = report
+        self.overview.refresh(report)
+        self.branches.refresh(report)
+        self.linked.paths = report["paths"]
+        self.linked.update_range()
         self.plot(self.selector.currentIndex(), selected)
         if active[0] is not None:
             self.select_engine(*active)
@@ -350,32 +447,76 @@ class Comparison(QDialog):
                     change_label = "Pending"
                 detail += f"\nDecision loss {loss_label}   ·   Change from game {change_label}"
         self.detail.setText(detail)
-        self.axes.clear()
-        self.axes.axhline(0, color="gray", linewidth=0.8)
+        if selected is None and self.grid.currentRow() >= 0:
+            selected = names[self.names.index(self.selected_line)], self.ply
+        self.names = names
         self.grid.setRowCount(0)
         self.points = []
         self.offsets = {}
-        selected_row = 0
         for name in names:
             points = report["paths"][name]
-            values = [p["score"] / 100 if numeric(p["score"]) else math.nan for p in points]
-            artist, = self.axes.plot(range(len(values)), values, ".-", label=name, picker=5)
-            self.offsets[artist] = len(self.points)
+            self.offsets[name] = len(self.points)
             for ply, point in enumerate(points):
-                if selected == (name, ply):
-                    selected_row = len(self.points)
                 score = score_text(point["score"])
                 if point.get("terminal"):
                     score += " · " + point["terminal"]
                 cost = point["loss"] if point["loss"] is not None else "—"
                 add_row(self.grid, [name, ply, point["san"], score, cost])
                 self.points.append((ply, point))
-        self.axes.legend(fontsize=8)
-        self.axes.xaxis.get_major_locator().set_params(integer=True)
-        self.axes.set(xlabel="Ply", ylabel="Pawns")
-        self.cursor = self.axes.axvline(0, color="black", linestyle=":", linewidth=1)
+        self.draw_plot()
         self.grid.resizeColumnsToContents()
-        self.grid.selectRow(selected_row)
+        name, ply = selected or (names[0], 0)
+        self.grid.selectRow(self.offsets[name] + min(ply, len(report["paths"][name]) - 1))
+
+    def draw_plot(self):
+        mode = self.plot_mode.currentText()
+        paths = self.report["paths"]
+        axes = self.axes
+        axes.clear()
+        background = self.palette().base().color().name()
+        text = self.palette().text().color().name()
+        self.canvas.figure.set_facecolor(background)
+        axes.set_facecolor(background)
+        axes.tick_params(colors=text, length=0, pad=6)
+        axes.spines[:].set_visible(False)
+        self.series = {}
+        labels = []
+        for name, (role, toggle), color, marker in zip(self.names, self.toggles.items(), self.colors, "osD^"):
+            if not toggle.isChecked():
+                continue
+            values = plot_values(mode, paths[name], paths["Best play"])
+            self.series[name] = values
+            labels.append(role)
+            if mode != "Heatmap":
+                axes.plot(values, color=color, label=name, marker=marker, markersize=5, linewidth=1.8)
+        width = max(len(paths[name]) for name in self.names)
+        if not labels:
+            axes.text(.5, .5, "Select a line above", ha="center", transform=axes.transAxes, color=text)
+            axes.set_yticks([])
+        elif mode == "Heatmap":
+            from matplotlib.colors import LinearSegmentedColormap
+
+            rows = [values + [math.nan] * (width - len(values)) for values in self.series.values()]
+            limit = max([1] + [abs(v) for row in rows for v in row if math.isfinite(v)])
+            cmap = LinearSegmentedColormap.from_list("shift", ["#ad462b", background, "#057489"])
+            axes.imshow(rows, cmap=cmap, vmin=-limit, vmax=limit, aspect="auto", interpolation="nearest")
+            axes.set_yticks(range(len(labels)), labels, fontsize=8)
+            axes.set_title("Change since previous ply (cp)", fontsize=9, color=text)
+            for row, values in enumerate(rows):
+                for ply, value in enumerate(values):
+                    if math.isfinite(value):
+                        ink = "white" if abs(value) > limit * .55 else text
+                        axes.text(ply, row, f"{value:+}", color=ink, fontsize=8, ha="center", va="center")
+        else:
+            axes.grid(axis="y", color=text, alpha=.12)
+            axes.axhline(0, color=text, alpha=.45, linewidth=.8)
+            axes.set_ylabel("Pawns" if mode == "Evaluation" else "Delta vs best play (cp)", color=text)
+        axes.set_xticks(range(width))
+        axes.set_xlim(-.5, width - .5)
+        axes.set_xlabel("Ply  ·  Click a tick to move along the selected line", color=text, fontsize=9)
+        self.cursor = axes.axvline(self.ply, color=text, linestyle=":", linewidth=1)
+        self.marker = None
+        self.mark_selection()
 
     def select(self, row, *_):
         if row < 0:
@@ -402,6 +543,7 @@ class Comparison(QDialog):
             self.grid.selectRow(self.grid.currentRow() + delta)
 
     def display(self, name, ply, length, fen, move, rank=None):
+        self.selected_line = name
         self.engine_rank = rank
         self.ply, self.length, self.fen = ply, length, fen
         for key, button in self.moves.items():
@@ -409,13 +551,83 @@ class Comparison(QDialog):
         self.start.setEnabled(ply > 0)
         self.previous.setEnabled(ply > 0)
         self.next.setEnabled(ply < length)
-        self.location.setText(f"{name}   {ply}/{length}")
+        end = " · End" if ply == length and length else ""
+        self.location.setText(f"{name}   {ply}/{length}{end}")
         self.board.load(board_svg(chess.Board(fen), self.color, lastmove=move))
+        self.mark_selection()
+
+    def mark_selection(self):
+        from matplotlib.patches import Rectangle
+
+        if self.marker:
+            self.marker.remove()
+            self.marker = None
+        mode = self.plot_mode.currentText()
+        ply = self.ply
         # Only the first engine variation has its own independently scored graph.
-        self.cursor.set_visible(rank in (None, 0))
+        name = "Best play" if self.engine_rank == 0 else self.selected_line
+        self.cursor.set_visible(name in self.series and mode != "Heatmap")
         self.cursor.set_xdata([ply, ply])
+        self.readout.clear()
+        if name in self.names and ply < len(self.report["paths"][name]):
+            point = self.report["paths"][name][ply]
+            info = [name, point["san"], score_text(point["score"])]
+            if point.get("terminal"):
+                info.append(point["terminal"])
+            if name not in self.series:
+                info.append("Hidden on plot")
+            else:
+                value = self.series[name][ply]
+                color = self.colors[self.names.index(name)]
+                if mode != "Evaluation":
+                    label = "Delta" if mode == "Delta" else "Change"
+                    cp = f"{value:+} cp".replace("-", "−") if math.isfinite(value) else "—"
+                    info.append(f"{label} {cp}")
+                if mode == "Heatmap":
+                    row = list(self.series).index(name)
+                    self.marker = self.axes.add_patch(Rectangle(
+                        (ply - .48, row - .48), .96, .96, fill=False, edgecolor=color, linewidth=2))
+                elif math.isfinite(value):
+                    self.marker, = self.axes.plot(ply, value, "o", markersize=11, color=color,
+                                                  markerfacecolor="none", markeredgewidth=2)
+            self.readout.setText("   ·   ".join(info))
         self.canvas.draw_idle()
 
     def pick(self, event):
-        if event.artist in self.offsets and len(event.ind):
-            self.grid.selectRow(self.offsets[event.artist] + int(event.ind[0]))
+        if event.button != 1 or not self.series:
+            return
+        axes = self.axes
+        x, y = axes.transData.inverted().transform((event.x, event.y))
+        ply = round(x)
+        if not 0 <= ply < len(axes.get_xticks()):
+            return
+        if any(label.contains(event)[0] for label in axes.get_xticklabels()):
+            self.step(min(ply, self.length) - self.ply)
+            return
+        if event.inaxes is not axes:
+            return
+        if self.plot_mode.currentText() == "Heatmap":
+            row = round(y)
+            if not 0 <= row < len(self.series):
+                return
+            name = list(self.series)[row]
+            if ply >= len(self.series[name]):
+                return
+        else:
+            # Handle one click once, even if several artists share the same point.
+            hits = {}
+            for name, values in self.series.items():
+                if ply < len(values) and math.isfinite(values[ply]):
+                    point = axes.transData.transform((ply, values[ply]))
+                    distance = math.dist(point, (event.x, event.y))
+                    if distance <= 9 * self.canvas.devicePixelRatioF():
+                        hits[name] = distance
+            if not hits:
+                return
+            nearest = min(hits.values())
+            tied = [name for name, distance in hits.items() if distance == nearest]
+            name = tied[0]
+            if self.selected_line in tied:
+                index = tied.index(self.selected_line)
+                name = tied[(index + (ply == self.ply)) % len(tied)]
+        self.grid.selectRow(self.offsets[name] + ply)

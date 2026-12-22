@@ -1,4 +1,4 @@
-<img src="ctt64/CTT64-Neon-Circuit.png" alt="CTT64" width="300">
+<img src="assets/CTT64-Neon-Circuit.png" alt="CTT64" width="300">
 
 # Chess ThinkTwice 64
 
@@ -20,10 +20,10 @@ Click **Try a sample position** to play offline. The sample disappears when you 
 
 1. For your own games, enter your Chess.com username and click **Sync** to import rapid and classical games. Or click **Paste PGN…**, paste one game, choose your side, and click **Import game**.
 2. Choose **Quick practice** for one untimed position. The first 10 full moves are skipped by default. For a short game, choose **Include early moves**, then **Train**.
-3. Enter your move (for example, `Nf3`), add any notes or variations, and click **Submit** to reveal the original move. Choose **Practice again** to continue.
+3. Play on the board or type a move like `Nf3`. Use **Show as branches** to explore replies. Rank your strongest candidate first, then click **Submit** to reveal the original move. Choose **Practice again** to continue.
 
-**Exam** gives you six positions, two hours and one submission. Choose **Customize** under either preset to change the clock, feedback or filters. To train without screening, choose **Unrestricted random**.
+**Exam** gives you six positions, two hours and one submission. Choose **Customize** under either preset to change the clock, feedback or filters. **Strict calculation** keeps the board fixed. **Unrestricted random** lets you train without screening.
 
-For engine feedback and screening, open **Settings** to install Stockfish on Windows x64 or choose your own executable. Click **OK**. After submitting, choose **Compare with Stockfish**.
+For engine feedback, open **Settings** to install Stockfish on Windows x64 or choose your executable. After submitting, open **Compare with Stockfish**. Under **Analysis details**, click a plot point to see that position on the board.
 
 Return to **Home** to resume a draft or **History** to review a session. Switch players in the sidebar. Each player keeps their own **Dark mode** setting. Games and answers are saved locally for offline practice.

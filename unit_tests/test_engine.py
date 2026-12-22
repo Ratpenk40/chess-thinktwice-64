@@ -9,17 +9,17 @@ from unittest.mock import Mock, patch
 import chess.engine
 from PySide6.QtWidgets import QApplication, QDialog, QLabel, QPushButton, QTableWidget
 
-from ctt64.__main__ import Home
-from ctt64.decision import load, save
-from ctt64.engine import (
+from ctt64.ui.home import Home
+from ctt64.training.decision import load, save
+from ctt64.analysis.engine import (
     Analysis, EngineTask, comparison_preview, options, profile, saved_comparison, screening,
 )
-from ctt64.metrics import decision_metrics, loss, player_score, summary, time_text
-from ctt64.review import Comparison, compare, history
-from ctt64.screen import Screen, filter_pool
-from ctt64.sessions import category, draw, start_session
-from ctt64.sync import initialize, sync
-from ctt64.training import Training
+from ctt64.analysis.metrics import decision_metrics, loss, player_score, summary, time_text
+from ctt64.analysis.review import Comparison, compare, history
+from ctt64.analysis.screen import Screen, filter_pool
+from ctt64.library.sessions import category, draw, start_session
+from ctt64.library.sync import initialize, sync
+from ctt64.training.window import Training
 from unit_tests.test_sync import ALL, JAN, game
 
 
@@ -152,7 +152,7 @@ class SearchTests(unittest.TestCase):
         save(self.db, self.attempt, self.candidates, 7384, "submitted")
 
     def import_game(self):
-        with patch("ctt64.sync.fetch", side_effect=[[JAN], [game("a")]]):
+        with patch("ctt64.library.sync.fetch", side_effect=[[JAN], [game("a")]]):
             sync(self.db, "alice", *ALL, Mock(), lambda: False)
 
     def test_default_stratified_selection_and_pawn_limits(self):
@@ -174,7 +174,7 @@ class SearchTests(unittest.TestCase):
 
     def test_default_engine_and_saved_override(self):
         with tempfile.TemporaryDirectory() as folder, patch(
-            "ctt64.engine.QStandardPaths.writableLocation", return_value=folder
+            "ctt64.analysis.engine.QStandardPaths.writableLocation", return_value=folder
         ):
             self.assertEqual(options(self.db)["path"], "")
             default = Path(folder) / "engines/sf_19/stockfish-windows-x86-64-universal.exe"
@@ -185,7 +185,7 @@ class SearchTests(unittest.TestCase):
             self.addCleanup(home.close)
             panel = Screen(home)
             custom = str(Path(folder) / "custom.exe")
-            with patch("ctt64.screen.QFileDialog.getOpenFileName", return_value=(custom, "")):
+            with patch("ctt64.analysis.screen.QFileDialog.getOpenFileName", return_value=(custom, "")):
                 panel.browse()
             panel.accept()
             reopened = Screen(home)
@@ -292,7 +292,7 @@ class SearchTests(unittest.TestCase):
         self.db.backup(db)
         attempt = start_session(db, [(1, 0)], "Untimed", 0, True)
         self.engine.close = Mock()
-        with patch("ctt64.training.options", return_value=self.settings), patch(
+        with patch("ctt64.training.window.options", return_value=self.settings), patch(
             "chess.engine.SimpleEngine.popen_uci", return_value=self.engine
         ) as launch:
             window = Training(db, attempt)
@@ -330,7 +330,7 @@ class SearchTests(unittest.TestCase):
         db = sqlite3.connect(Path(folder.name) / "disabled.db")
         self.addCleanup(db.close)
         self.db.backup(db)
-        with patch("ctt64.training.EngineTask") as worker:
+        with patch("ctt64.training.window.EngineTask") as worker:
             previous = Training(db, self.attempt)
             previous.close()
             db.execute("INSERT INTO engine_options VALUES(1,?)",
@@ -384,7 +384,7 @@ class SearchTests(unittest.TestCase):
             self.assertEqual(chess.Board(self.app.clipboard().text()).fen(), point["fen"])
         self.settings["lines"] = 1
         self.db.execute("INSERT INTO engine_options VALUES(1,?)", (json.dumps(self.settings),))
-        with patch.object(QDialog, "exec", return_value=0), patch("ctt64.review.run_engine") as launch:
+        with patch.object(QDialog, "exec", return_value=0), patch("ctt64.analysis.review.run_engine") as launch:
             history(None, self.db, self.attempt)
             compare(None, self.db, self.attempt)
             launch.assert_not_called()
@@ -423,7 +423,7 @@ class SearchTests(unittest.TestCase):
             self.assertIn("metrics", dialog.report)
             return QDialog.Accepted
 
-        with patch.object(Comparison, "exec", display), patch("ctt64.review.run_engine", return_value=job) as launch:
+        with patch.object(Comparison, "exec", display), patch("ctt64.analysis.review.run_engine", return_value=job) as launch:
             compare(None, self.db, self.attempt)
             launch.assert_called_once()
         self.assertEqual(self.engine.calls.count((0, None)), 1)
@@ -480,7 +480,7 @@ class SearchTests(unittest.TestCase):
             self.assertEqual(len(lines), 2)
             self.assertNotIn((2, 1), dialog.moves)
 
-        with patch.object(Comparison, "exec", check), patch("ctt64.review.run_engine") as launch:
+        with patch.object(Comparison, "exec", check), patch("ctt64.analysis.review.run_engine") as launch:
             compare(None, self.db, self.attempt)
             launch.assert_not_called()
         self.assertEqual(json.loads(self.db.execute("SELECT data FROM reports").fetchone()[0]), report)
@@ -496,7 +496,7 @@ class SearchTests(unittest.TestCase):
         self.assertEqual(len(result["paths"]["Original game"]), 9)  # Includes start.
 
     def test_history_skips_pending_and_shared_time(self):
-        with patch("ctt64.sync.fetch", side_effect=[[JAN], [game("a"), game("b")]]):
+        with patch("ctt64.library.sync.fetch", side_effect=[[JAN], [game("a"), game("b")]]):
             self.db.execute("DELETE FROM complete_months")
             sync(self.db, "alice", *ALL, Mock(), lambda: False)
         first = start_session(self.db, [(1, 0), (2, 2)], "Shared", 7200, False)
@@ -515,7 +515,7 @@ class SearchTests(unittest.TestCase):
             history(None, self.db, first)
 
     def test_history_uses_only_completed_comparisons_for_decision_totals(self):
-        with patch("ctt64.sync.fetch", side_effect=[[JAN], [game("b"), game("c")]]):
+        with patch("ctt64.library.sync.fetch", side_effect=[[JAN], [game("b"), game("c")]]):
             self.db.execute("DELETE FROM complete_months")
             sync(self.db, "alice", *ALL, Mock(), lambda: False)
         first = start_session(self.db, [(1, 0), (2, 2), (3, 4)], "Shared", 60, False)

@@ -9,11 +9,11 @@ from PySide6.QtCore import QPoint, Qt
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QLineEdit, QPushButton
 
-from ctt64.board import MoveBoard
-from ctt64.training import Training
-from ctt64.sync import import_pgn, initialize
-from ctt64.sessions import start_session
-from ctt64.decision import load, play, save, submit_exam, validate
+from ctt64.ui.board import MoveBoard
+from ctt64.training.window import Training
+from ctt64.library.sync import import_pgn, initialize
+from ctt64.library.sessions import start_session
+from ctt64.training.decision import load, play, save, submit_exam, validate
 
 EXAMPLE = "1. e4 e5 2. Nf3 Nc6 3. Bb5 a6 1-0"
 
@@ -93,7 +93,7 @@ class TrainingTests(unittest.TestCase):
                 return
         self.fail(label)
 
-    @patch("ctt64.training.time.monotonic")
+    @patch("ctt64.training.window.time.monotonic")
     def test_draft_submit_and_reopen(self, now):
         now.return_value = 10
         self.open_window()
@@ -195,7 +195,7 @@ class TrainingTests(unittest.TestCase):
         board.show_position(root.copy())
         self.addCleanup(board.close)
         board.show()
-        with patch("ctt64.board.QInputDialog.getItem", return_value=("Knight", True)):
+        with patch("ctt64.ui.board.QInputDialog.getItem", return_value=("Knight", True)):
             QTest.mouseClick(board, Qt.LeftButton, pos=QPoint(398, 93))
             QTest.mouseClick(board, Qt.LeftButton, pos=QPoint(398, 42))
         self.assertEqual(board.position.peek().uci(), "a2a1n")
