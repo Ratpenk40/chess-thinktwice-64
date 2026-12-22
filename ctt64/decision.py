@@ -117,3 +117,40 @@ def save(db, attempt: int, candidates: list, elapsed: float, status: str, *, pap
             WHERE id=? AND status='draft' AND session_id IN (SELECT id FROM sessions WHERE paper=?)
         """, (json.dumps(candidates), elapsed, status, status, attempt, paper))
     return result.rowcount == 1
+
+
+def submit_exam(db: sqlite3.Connection, attempts: list[int], confirm) -> bool:
+    updates = []
+    skipped = missing = 0
+    total_seconds = 0
+    for number, attempt in enumerate(attempts, 1):
+        raw, seconds = db.execute(
+            "SELECT candidates, thinking_seconds FROM timed_attempts WHERE id=?", (attempt,)).fetchone()
+        total_seconds += seconds or 0
+        try:
+            cards = json.loads(raw)
+            if all(blank(card) for card in cards):
+                skipped += 1
+                status = "skipped"
+            else:
+                validate(position(db, attempt), cards)
+                status = "submitted"
+                if seconds is None:
+                    missing += 1
+        except ValueError as error:
+            raise ValueError(f"Position {number}: {error}") from error
+        updates.append((status, attempt, raw))
+
+    if not confirm(submitted=len(updates) - skipped, skipped=skipped,
+                   total_seconds=total_seconds, missing=missing):
+        return False
+
+    # Lock only the exact drafts reviewed before confirmation, in one transaction.
+    with db:
+        result = db.executemany("""
+            UPDATE attempts SET status=?, finished_utc=datetime('now')
+            WHERE id=? AND candidates=? AND status='draft'
+        """, updates)
+        if result.rowcount != len(updates):
+            raise sqlite3.Error("The exam changed in another window. Reopen it and try again.")
+    return True

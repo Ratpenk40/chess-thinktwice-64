@@ -14,7 +14,7 @@ from PySide6.QtWidgets import (
 )
 
 from .board import MoveBoard
-from .decision import blank, context, game_heading, load, play, position, save, validate
+from .decision import context, game_heading, load, play, position, save, submit_exam, validate
 from .engine import EngineTask, options
 from .metrics import time_text
 from .review import compare
@@ -406,50 +406,28 @@ class Training(QWidget):
     def finish_exam(self):
         if not self.persist():
             return
-        updates = []
-        skipped = 0
-        missing = 0
-        total = 0
-        try:
-            for number, attempt in enumerate(self.attempts, 1):
-                raw, seconds = self.db.execute(
-                    "SELECT candidates, thinking_seconds FROM timed_attempts WHERE id=?", (attempt,)).fetchone()
-                total += seconds or 0
-                cards = json.loads(raw)
-                if all(blank(card) for card in cards):
-                    skipped += 1
-                    status = "skipped"
-                else:
-                    validate(position(self.db, attempt), cards)
-                    status = "submitted"
-                    if seconds is None:
-                        missing += 1
-                updates.append((status, attempt, raw))
+
+        def confirm(submitted, skipped, total_seconds, missing):
             timing = ""
             if self.paper:
-                timing = f"\nPaper time entered: {time_text(total)}."
+                timing = f"\nPaper time entered: {time_text(total_seconds)}."
                 if missing:
                     timing += f" Answers without a time: {missing}."
-            answer = QMessageBox.question(
-                self, "Finish exam", f"Submit {len(updates) - skipped} answers and skip {skipped} "
+            return QMessageBox.question(
+                self, "Finish exam", f"Submit {submitted} answers and skip {skipped} "
                 f"blank positions?{timing}\nThis will lock the whole exam.",
-                QMessageBox.Yes | QMessageBox.No, QMessageBox.No)
-            if answer != QMessageBox.Yes:
-                return
-            with self.db:
-                result = self.db.executemany("""
-                    UPDATE attempts SET status=?, finished_utc=datetime('now')
-                    WHERE id=? AND candidates=? AND status='draft'
-                """, updates)
-                if result.rowcount != len(updates):
-                    raise sqlite3.Error("The exam changed in another window. Reopen it and try again.")
+                QMessageBox.Yes | QMessageBox.No, QMessageBox.No) == QMessageBox.Yes
+
+        try:
+            submitted = submit_exam(self.db, self.attempts, confirm)
         except ValueError as error:
-            self.message.setText(f"Position {number}: {error}")
+            self.message.setText(str(error))
             return
         except sqlite3.Error as error:
             self.message.setText(f"Could not finish exam: {error}")
             return
-        self.open_position(self.attempt)
+        if submitted:
+            self.open_position(self.attempt)
 
     def show_summary(self, status):
         self.heading.setText(f"{status.capitalize()} · Read-only summary")
@@ -505,9 +483,12 @@ class Training(QWidget):
         controls = QHBoxLayout()
         controls.addWidget(QLabel("Original game"))
         controls.addWidget(replay)
-        copy = QPushButton("Copy FEN")
-        copy.clicked.connect(lambda: QApplication.clipboard().setText(self.displayed.fen()))
-        controls.addWidget(copy)
+        copy_fen = QPushButton("Copy FEN")
+        copy_fen.clicked.connect(lambda: QApplication.clipboard().setText(self.displayed.fen()))
+        controls.addWidget(copy_fen)
+        copy_pgn = QPushButton("Copy game PGN")
+        copy_pgn.clicked.connect(lambda: QApplication.clipboard().setText(pgn))
+        controls.addWidget(copy_pgn)
         self.review.addLayout(controls)
 
         flags = QHBoxLayout()

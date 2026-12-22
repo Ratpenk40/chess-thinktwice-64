@@ -65,7 +65,11 @@ def fraction(values):
 
 
 def summary(reports):
-    results = [decision_metrics(report) for report in reports]
+    return summary_from_metrics([(report["legal"], decision_metrics(report)) for report in reports])
+
+
+def summary_from_metrics(decisions: list[tuple[int, dict]]) -> str:
+    results = [metrics for _, metrics in decisions]
     lines = []
     for key, label in (("loss", "Mean decision loss"), ("change", "Mean change from game")):
         values = [row[key] for row in results if row[key] is not None]
@@ -74,7 +78,7 @@ def summary(reports):
             value = f"{mean(values):+.1f} cp" if key == "change" else f"{mean(values):.1f} cp"
         lines.append(f"{label}   {value}   ({len(values)} measured)")
     for k in (1, 3, 5):
-        short = sum(report["legal"] < k for report in reports)
+        short = sum(legal < k for legal, _ in decisions)
         hits = fraction([row[k] for row in results])
         note = f"   ·   {short} with fewer than {k} choices" if short else ""
         lines.append(f"Top {k}   {hits}{note}")

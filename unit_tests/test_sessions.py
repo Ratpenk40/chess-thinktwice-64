@@ -364,6 +364,14 @@ class SessionTests(unittest.TestCase):
         self.assertTrue(all(load(self.db, a)[2] == "draft" for a in home.training.attempts[:-1]))
         home.training.close()
 
+    def test_draw_distinguishes_positions_with_and_without_legal_en_passant(self):
+        # Same piece placement, but White can play 3. exd6 only after 2...d5.
+        with_capture = self.add_game("eve", "1. e4 a6 2. e5 d5 3. Nf3 *")
+        without_capture = self.add_game("eve", "1. e4 d5 2. e5 a6 3. Nf3 *")
+
+        games = eligible(self.db, "eve", 0, 200000, "", skip=2)
+        self.assertCountEqual(draw(games, 2, seed=7), [(with_capture, 4), (without_capture, 4)])
+
     def test_transposition_flags_and_shorter_session(self):
         a = "1. Nf3 Nf6 2. g3 g6 3. Bg2 1-0"
         b = "1. g3 g6 2. Nf3 Nf6 3. Bg2 1-0"

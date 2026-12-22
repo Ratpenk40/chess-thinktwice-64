@@ -11,14 +11,37 @@ from PySide6.QtWidgets import QApplication, QLineEdit, QPushButton
 
 from ctt64.board import MoveBoard
 from ctt64.training import Training
-from ctt64.sync import initialize
+from ctt64.sync import import_pgn, initialize
 from ctt64.sessions import start_session
-from ctt64.decision import load, play, save, validate
+from ctt64.decision import load, play, save, submit_exam, validate
 
 EXAMPLE = "1. e4 e5 2. Nf3 Nc6 3. Bb5 a6 1-0"
 
 
 class DecisionTests(unittest.TestCase):
+    def test_exam_rolls_back_if_an_answer_changes_during_confirmation(self):
+        db = sqlite3.connect(":memory:")
+        self.addCleanup(db.close)
+        initialize(db)
+        import_pgn(db, EXAMPLE, False)
+        import_pgn(db, "1. d4 d5 2. c4 *", False)
+        first = start_session(db, [(1, 4), (2, 2)], "Shared", 600, 2)
+        last = first + 1
+        save(db, first, [dict(move="Bb5", final=True, reason="", lines=[])], 15, "draft")
+        edited = [dict(move="c4", final=True, reason="", lines=[])]
+
+        def confirm(**counts):
+            self.assertEqual(counts, dict(submitted=1, skipped=1, total_seconds=15, missing=0))
+            self.assertFalse(db.in_transaction)
+            save(db, last, edited, 5, "draft")
+            return True
+
+        with self.assertRaisesRegex(sqlite3.Error, "another window"):
+            submit_exam(db, [first, last], confirm)
+        self.assertEqual(load(db, last), (edited, 5, "draft"))
+        self.assertEqual(db.execute("SELECT status, finished_utc FROM attempts").fetchall(),
+                         [("draft", None), ("draft", None)])
+
     def test_invalid_moves(self):
         board = chess.Board()
         for move in "e4 e5 Nf3 Nc6".split():
@@ -117,6 +140,16 @@ class TrainingTests(unittest.TestCase):
         self.assertEqual([item.answer() for item in self.window.cards], expected)
         self.assertTrue(all(edit.isReadOnly() for edit in self.window.findChildren(QLineEdit)))
         self.assertFalse(self.window.cards[0].final.isEnabled())
+
+    def test_copy_original_game_pgn_only_in_review(self):
+        self.open_window()
+        self.assertNotIn("Copy game PGN", [b.text() for b in self.window.findChildren(QPushButton)])
+        self.window.cards[0].move.setText("Bc4")
+        self.click("Submit")
+
+        self.app.clipboard().clear()
+        self.click("Copy game PGN")
+        self.assertEqual(self.app.clipboard().text(), EXAMPLE)
 
     def test_skip(self):
         self.open_window()

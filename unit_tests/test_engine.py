@@ -11,7 +11,9 @@ from PySide6.QtWidgets import QApplication, QDialog, QLabel, QPushButton, QTable
 
 from ctt64.__main__ import Home
 from ctt64.decision import load, save
-from ctt64.engine import Analysis, EngineTask, options, profile, screening
+from ctt64.engine import (
+    Analysis, EngineTask, comparison_preview, options, profile, saved_comparison, screening,
+)
 from ctt64.metrics import decision_metrics, loss, player_score, summary, time_text
 from ctt64.review import Comparison, compare, history
 from ctt64.screen import Screen, filter_pool
@@ -354,8 +356,7 @@ class SearchTests(unittest.TestCase):
             self.assertEqual(dialog.findChild(QTableWidget).item(0, 8).text(), "Pending")
         with patch.object(QDialog, "exec", pending):
             history(None, self.db, self.attempt)
-        preview = Analysis(self.db, None, job.key, 1, 0, lambda: False)
-        partial = preview.correction(self.candidates)
+        _, partial = comparison_preview(self.db, job.key, (1, 0), self.candidates)
         self.assertEqual(partial["best"], 50)
         self.assertIsNone(partial["paths"]["Original game"][-1]["score"])
         self.assertEqual(len(self.engine.calls), 5)
@@ -388,6 +389,19 @@ class SearchTests(unittest.TestCase):
             compare(None, self.db, self.attempt)
             launch.assert_not_called()
         self.assertEqual(self.db.execute("SELECT data FROM reports").fetchone()[0], data)
+
+    def test_comparison_updates_require_the_active_profile(self):
+        job = self.task(True)
+        job.key = profile(self.db, self.settings, "correction", self.engine.id["name"])
+        config, preview = comparison_preview(self.db, job.key, (1, 0), self.candidates)
+        job.save_report(self.db, preview, False)
+        other = profile(self.db, dict(self.settings, lines=1), "correction", self.engine.id["name"])
+        self.assertIsNone(saved_comparison(self.db, self.attempt))
+        self.assertIsNone(saved_comparison(self.db, self.attempt, active_profile=other))
+        self.assertEqual(saved_comparison(self.db, self.attempt, active_profile=job.key), (config, preview))
+        job.analyse(self.db)
+        self.assertIsNotNone(saved_comparison(self.db, self.attempt))
+        self.assertIsNone(saved_comparison(self.db, self.attempt, active_profile=other))
 
     def test_live_preview_keeps_selected_line_and_position(self):
         job = self.task(True)
@@ -496,6 +510,30 @@ class SearchTests(unittest.TestCase):
             self.assertIn("1 skipped", labels)
             self.assertIn("1 pending", labels)
             self.assertIn("0 measured", labels)
+
+        with patch.object(QDialog, "exec", check):
+            history(None, self.db, first)
+
+    def test_history_uses_only_completed_comparisons_for_decision_totals(self):
+        with patch("ctt64.sync.fetch", side_effect=[[JAN], [game("b"), game("c")]]):
+            self.db.execute("DELETE FROM complete_months")
+            sync(self.db, "alice", *ALL, Mock(), lambda: False)
+        first = start_session(self.db, [(1, 0), (2, 2), (3, 4)], "Shared", 60, False)
+        save(self.db, first, self.candidates, 30, "submitted")
+        save(self.db, first + 1, [dict(move="Nf3", final=True, reason="", lines=[])], 20, "submitted")
+        save(self.db, first + 2, [], 15, "skipped")
+        job = EngineTask("", self.settings, [(1, 0)], first)
+        job.engine = self.engine
+        job.analyse(self.db)
+
+        def check(dialog):
+            grid = dialog.findChild(QTableWidget)
+            labels = " ".join(label.text() for label in dialog.findChildren(QLabel))
+            self.assertIn("1 skipped   ·   1 pending   ·   1 analysed", labels)
+            self.assertIn("Total 01:05 (+00:05)", labels)
+            self.assertIn(f"Mean decision loss   {grid.item(0, 3).text()}.0 cp   (1 measured)", labels)
+            self.assertIn("Top 1   0/1", labels)
+            self.assertIn("Top 3   Unavailable (0)", labels)
 
         with patch.object(QDialog, "exec", check):
             history(None, self.db, first)

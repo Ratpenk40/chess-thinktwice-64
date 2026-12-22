@@ -15,8 +15,8 @@ from PySide6.QtWidgets import (
 )
 
 from .decision import load
-from .engine import Analysis
-from .metrics import decision_metrics, numeric, score_text, summary, time_text
+from .engine import comparison_preview, saved_comparison
+from .metrics import decision_metrics, numeric, score_text, summary_from_metrics, time_text
 from .screen import run_engine
 
 
@@ -47,7 +47,7 @@ def history(parent, db, attempt):
     layout = QVBoxLayout(dialog)
     grid = table(["#", "Final", "Played", "Loss (cp)", "Change (cp)", "Time", "Over (+)",
                   "Strong first reply", "Analysis"])
-    reports = []
+    decisions = []
     elapsed = 0
     skipped = pending = cancelled = missing_times = 0
     for number, (text, status, seconds, data, profile, ply, pgn) in enumerate(db.execute("""
@@ -77,8 +77,8 @@ def history(parent, db, attempt):
             final = next(item["move"] for item in json.loads(text) if item["final"])
             if data:
                 report = json.loads(data)
-                reports.append(report)
                 metrics = decision_metrics(report)
+                decisions.append((report["legal"], metrics))
                 if metrics["anticipated"] is not None:
                     strong = "Yes" if metrics["anticipated"] else "No"
                 if metrics["loss"] is not None:
@@ -105,9 +105,9 @@ def history(parent, db, attempt):
                             f"{feedback}   ·   Total {total}"))
     layout.addWidget(QLabel(f"{count - cancelled} completed   ·   {cancelled} cancelled   ·   "
                             f"{skipped} skipped   ·   {pending} pending   ·   "
-                            f"{len(reports)} analysed"))
+                            f"{len(decisions)} analysed"))
     layout.addWidget(grid)
-    layout.addWidget(QLabel(summary(reports)))
+    layout.addWidget(QLabel(summary_from_metrics(decisions)))
     dialog.resize(960, 540)
     dialog.exec()
     dialog.deleteLater()
@@ -119,38 +119,26 @@ def depth_label(config):
     return f"depth {config['depth']}"
 
 
-REPORT = "SELECT profile, data, complete FROM reports WHERE attempt=?"
-
-
 def compare(parent, db, attempt):
     # Allow time for the first Matplotlib import within the 15-second preview target.
     deadline = time.monotonic() + 12
     candidates, _, status = load(db, attempt)
     if status not in ("submitted", "skipped"):
         return
-    target = db.execute("SELECT game_id, ply FROM attempts WHERE id=?", (attempt,)).fetchone()
-    row = db.execute(REPORT, (attempt,)).fetchone()
+    saved = saved_comparison(db, attempt)
     task = None
-    if not row or not row[2]:
+    if not saved:
+        target = db.execute("SELECT game_id, ply FROM attempts WHERE id=?", (attempt,)).fetchone()
         task = run_engine(parent, db, [target], attempt, deadline)
-        row = db.execute(REPORT, (attempt,)).fetchone()
-    if row and row[2]:
-        config, report = json.loads(row[0]), json.loads(row[1])
-        if "engine_lines" not in report:
-            # Older reports stored all root variations in the search cache only.
-            cached = db.execute("""
-                SELECT lines FROM searches WHERE profile=? AND game_id=? AND ply=? AND path='' AND forced=''
-            """, (row[0], *target)).fetchone()
-            if cached:
-                report["engine_lines"] = json.loads(cached[0])
+        saved = saved_comparison(db, attempt)
+    if saved:
+        config, report = saved
     elif task and task.key:
-        config = json.loads(task.key)
-        cached = Analysis(db, None, task.key, *target, cancelled=lambda: False)
-        report = cached.correction(candidates if status == "submitted" else [])
+        config, report = comparison_preview(db, task.key, target, candidates if status == "submitted" else [])
     else:
         return
     dialog = Comparison(parent, config, report, candidates)
-    if task and not (row and row[2]):
+    if task and not saved:
         dialog.follow(db, attempt, task)
     dialog.exec()
     dialog.deleteLater()
@@ -318,10 +306,10 @@ class Comparison(QDialog):
         self.progress.setText(self.task.message)
 
     def refresh(self):
-        row = self.db.execute(REPORT, (self.attempt,)).fetchone()
-        if not row or row[0] != self.task.key:
+        saved = saved_comparison(self.db, self.attempt, active_profile=self.task.key)
+        if not saved:
             return
-        report = json.loads(row[1])
+        _, report = saved
         if report == self.report:
             return
         current = self.grid.currentRow()

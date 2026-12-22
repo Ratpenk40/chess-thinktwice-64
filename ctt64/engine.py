@@ -199,6 +199,35 @@ class Analysis:
         return report
 
 
+def saved_comparison(db, attempt: int, *, active_profile=None):
+    """Open completed history, or read an update for the active search only."""
+    row = db.execute("SELECT profile, data, complete FROM reports WHERE attempt=?", (attempt,)).fetchone()
+    if not row:
+        return None
+    key, data, complete = row
+    if active_profile is None and not complete:
+        return None
+    if active_profile is not None and key != active_profile:
+        return None
+
+    report = json.loads(data)
+    if complete and "engine_lines" not in report:
+        # Older comparisons kept the ranked root lines only in the search cache.
+        cached = db.execute("""
+            SELECT lines FROM searches JOIN attempts USING (game_id, ply)
+            WHERE attempts.id=? AND profile=? AND path='' AND forced=''
+        """, (attempt, key)).fetchone()
+        if cached:
+            report["engine_lines"] = json.loads(cached[0])
+    return json.loads(key), report
+
+
+def comparison_preview(db, key: str, target: tuple[int, int], answers: list):
+    # Completed searches can be newer than the worker's last saved checkpoint.
+    cached = Analysis(db, None, key, *target, cancelled=lambda: False)
+    return cached.settings, cached.correction(answers)
+
+
 class EngineTask(QThread):
     progress = Signal(str)
     updated = Signal()

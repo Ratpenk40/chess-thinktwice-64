@@ -1,0 +1,7 @@
+interface:
+  display_name: "TDD · CTT64"
+  short_description: "Build and fix CTT64 one failing test at a time"
+  default_prompt: "Use $tdd for the requested CTT64 change. Reproduce the behavior with a failing test, make the smallest fix, then verify the relevant tests."
+
+policy:
+  allow_implicit_invocation: true
