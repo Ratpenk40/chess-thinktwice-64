@@ -1,0 +1,7 @@
+interface:
+  display_name: "Improve Codebase Architecture · CTT64"
+  short_description: "Find simpler, testable designs for CTT64 workflows"
+  default_prompt: "Use $improve-codebase-architecture to review the current CTT64 milestone, show an offline report and let me choose what to explore."
+
+policy:
+  allow_implicit_invocation: false

@@ -1,0 +1,4 @@
+interface:
+  display_name: "Ubiquitous Language"
+  short_description: "Clarify project terms and propose precise glossary updates"
+  default_prompt: "Use $ubiquitous-language to review this project’s terminology and propose glossary entries for my approval."

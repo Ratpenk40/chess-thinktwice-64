@@ -1,0 +1,6 @@
+interface:
+  display_name: "Comment Cleanup"
+  short_description: "Review scientific comments and notebook prose"
+  default_prompt: "Use $comment-cleanup to review and clean documentation in the current changes."
+policy:
+  allow_implicit_invocation: false
