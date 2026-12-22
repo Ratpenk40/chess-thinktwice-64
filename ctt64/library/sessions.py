@@ -62,12 +62,18 @@ def index_game(db, game_id, game, black):
     db.executemany("INSERT INTO positions VALUES (?,?,?,?)", rows)
 
 
+def set_games_excluded(db, player: str, game_ids, excluded: bool):
+    with db:
+        db.executemany("UPDATE games SET excluded=? WHERE player=? AND id=?",
+                       ((excluded, player, game_id) for game_id in game_ids))
+
+
 def eligible(db, player, start, stop, opening, skip, phases=PHASES, review=False):
     # Undated PGNs belong only in searches without a date filter.
     require_date = player == LOCAL_PGN and (start, stop) != (-sys.maxsize, sys.maxsize)
     rows = db.execute("""
         SELECT game_id, ply, position_key, phase FROM positions JOIN games ON games.id=game_id
-        WHERE player=? AND end_time>=? AND end_time<? AND instr(lower(opening), lower(?))
+        WHERE player=? AND excluded=0 AND end_time>=? AND end_time<? AND instr(lower(opening), lower(?))
         AND ply >= 2 * ? AND (NOT ? OR end_time != 0)
     """, (player, start, stop, opening.strip(), skip, require_date))
     flags = set(db.execute("SELECT position_key, flag FROM flags WHERE player=?", (player,)))

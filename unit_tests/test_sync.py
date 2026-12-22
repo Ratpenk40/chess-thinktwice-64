@@ -43,6 +43,25 @@ class SyncTests(unittest.TestCase):
         self.fetch.side_effect = responses
         return sync(self.db, player, *dates, Mock(), cancel)
 
+    def test_excluding_a_game_survives_sync_and_keeps_other_games_and_answers(self):
+        from ctt64.library.sessions import set_games_excluded
+        records = [game("a"), game("b")]
+        day = date.fromtimestamp(DAY).isoformat()
+        self.run_sync([JAN], records, dates=date_range(day, day))
+        self.run_sync([JAN], records, player="bob")
+        before = eligible(self.db, "alice", *ALL, "", 0)
+        attempt = start_session(self.db, [(1, 0)], "Untimed", 0, 0)
+        answer = [dict(move="e4", final=True, reason="centre", lines=[])]
+        save(self.db, attempt, answer, 12, "submitted")
+        set_games_excluded(self.db, "alice", [1, 3], True)
+        self.run_sync([JAN], records)
+        initialize(self.db)
+        self.assertEqual(eligible(self.db, "alice", *ALL, "", 0), {2: before[2]})
+        self.assertEqual(len(eligible(self.db, "bob", *ALL, "", 0)), 2)
+        self.assertEqual(load(self.db, attempt), (answer, 12, "submitted"))
+        set_games_excluded(self.db, "alice", [1], False)
+        self.assertEqual(eligible(self.db, "alice", *ALL, "", 0), before)
+
     def test_partial_then_complete_and_cached(self):
         first = game("a")
         day = date.fromtimestamp(DAY).isoformat()

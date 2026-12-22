@@ -2,6 +2,7 @@ import io
 import json
 import math
 import os
+import sqlite3
 import time
 
 import chess.pgn
@@ -9,12 +10,13 @@ from PySide6.QtCore import QStandardPaths, Qt
 from PySide6.QtGui import QShortcut
 from PySide6.QtSvgWidgets import QSvgWidget
 from PySide6.QtWidgets import (
-    QAbstractItemView, QApplication, QComboBox, QDialog, QGridLayout, QHBoxLayout, QLabel,
-    QPushButton, QTableWidget, QTableWidgetItem, QTabWidget, QToolButton, QVBoxLayout, QWidget,
+    QAbstractItemView, QApplication, QCheckBox, QComboBox, QDialog, QGridLayout, QHBoxLayout, QLabel,
+    QMessageBox, QPushButton, QTableWidget, QTableWidgetItem, QTabWidget, QToolButton, QVBoxLayout, QWidget,
 )
 
+from ctt64.library.sessions import set_games_excluded
 from ctt64.training.decision import load
-from ctt64.ui.appearance import COMBO_STYLE, board_svg
+from ctt64.ui.appearance import COMBO_STYLE, FullScreenSwitch, board_svg
 from .correction import Branches, LinkedLines, Overview, ScrollablePage, scrolled_notes
 from .engine import comparison_preview, saved_comparison
 from .metrics import decision_metrics, numeric, score_text, summary_from_metrics, time_text
@@ -141,6 +143,23 @@ def depth_label(config):
     return f"depth {config['depth']}"
 
 
+def game_flag(db, game_id):
+    box = QCheckBox("Exclude game")
+    box.setToolTip("Skip this game in future sessions. Keep saved answers and other games.")
+    player, excluded = db.execute("SELECT player, excluded FROM games WHERE id=?", (game_id,)).fetchone()
+    box.setChecked(bool(excluded))
+
+    def change_exclusion(checked):
+        try:
+            set_games_excluded(db, player, [game_id], checked)
+        except sqlite3.Error as error:
+            box.setChecked(not checked)
+            QMessageBox.warning(box, "Game exclusion", f"Could not save this change. Please retry.\n{error}")
+
+    box.clicked.connect(change_exclusion)
+    return box
+
+
 def compare(parent, db, attempt):
     candidates, _, status = load(db, attempt)
     if status not in ("submitted", "skipped"):
@@ -169,7 +188,10 @@ def compare(parent, db, attempt):
             # An empty profile has no cached scores. The game and answer are still reviewable.
             key = task.key if task and task.key else "{}"
             config, report = comparison_preview(db, key, target, candidates if status == "submitted" else [])
-        dialog = Comparison(parent, config, report, candidates, ranked=ranked)
+        exclude_game = game_flag(db, game_id)
+        if parent is not None:
+            exclude_game.toggled.connect(parent.exclude_game.setChecked)
+        dialog = Comparison(parent, config, report, candidates, ranked=ranked, exclude_game=exclude_game)
         if task and not saved:
             dialog.follow(db, attempt, task)
         result = dialog.exec()
@@ -181,7 +203,7 @@ def compare(parent, db, attempt):
 class Comparison(QDialog):
     Retry = 2
 
-    def __init__(self, parent, config, report, candidates, *, ranked=False):
+    def __init__(self, parent, config, report, candidates, *, ranked=False, exclude_game=None):
         super().__init__(parent)
         os.environ.setdefault("MPLCONFIGDIR", QStandardPaths.writableLocation(QStandardPaths.CacheLocation))
         from matplotlib.backends.backend_qtagg import FigureCanvasQTAgg
@@ -219,6 +241,13 @@ class Comparison(QDialog):
         self.retry.clicked.connect(lambda: self.done(self.Retry))
         self.retry.setVisible(not config)
         footer.addWidget(self.retry)
+        if exclude_game is not None:
+            footer.addWidget(exclude_game)
+        self.full_screen = FullScreenSwitch(self)
+        footer.addWidget(self.full_screen)
+        close = QToolButton(text="Close review")
+        close.clicked.connect(self.reject)
+        footer.addWidget(close)
         self.setStyleSheet(COMBO_STYLE + """
             QTabWidget::pane { border: 0; border-top: 1px solid palette(mid); }
             QTabBar, QLabel#brand { background: palette(base); }
@@ -375,6 +404,8 @@ class Comparison(QDialog):
         self.plot(initial)
         available = self.screen().availableGeometry()
         self.resize(min(1200, available.width() - 40), min(800, available.height() - 70))
+        if parent is not None:
+            self.full_screen.follow(parent.full_screen)
 
     def resizeEvent(self, event):
         super().resizeEvent(event)

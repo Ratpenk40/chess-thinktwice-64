@@ -1,0 +1,179 @@
+"""Browse one player's game collection and manage exclusions for future training."""
+
+import io
+import sqlite3
+from datetime import datetime, timezone
+from typing import NamedTuple
+
+import chess.pgn
+from PySide6.QtCore import QAbstractTableModel, Qt
+from PySide6.QtWidgets import (
+    QComboBox, QDialog, QHBoxLayout, QHeaderView, QLabel, QLineEdit, QMessageBox, QPushButton,
+    QTableView, QVBoxLayout,
+)
+
+from ctt64.library.sessions import LOCAL_PGN, set_games_excluded
+
+
+class Game(NamedTuple):
+    id: int
+    end: int
+    fields: list[str]
+
+
+class GameRows(QAbstractTableModel):
+    columns = ("Date", "Opponent", "Side", "Result", "Opening", "Time control", "Training")
+
+    def __init__(self, db, player):
+        super().__init__()
+        self.games = []
+        zone = timezone.utc if player == LOCAL_PGN else None
+        games = db.execute("""
+            SELECT id, end_time, opponent, black, opening, time_control, excluded, pgn
+            FROM games WHERE player=? ORDER BY id DESC
+        """, (player,))
+        for game_id, end, opponent, black, opening, clock, excluded, pgn in games:
+            day = datetime.fromtimestamp(end, zone).date().isoformat() if end else "Undated"
+            headers = chess.pgn.read_headers(io.StringIO(pgn))
+            result = headers.get("Result") if headers else None
+            if not result or result == "*":
+                # Most headerless PGNs end with a result token. Avoid replaying the whole archive.
+                parts = pgn.rsplit(None, 1)
+                if parts and parts[-1] in ("1-0", "0-1", "1/2-1/2", "*"):
+                    result = parts[-1]
+                else:
+                    game = chess.pgn.read_game(io.StringIO(pgn))
+                    result = game.headers.get("Result") if game else None
+            outcome = "Draw" if result == "1/2-1/2" else "—"
+            if result in ("1-0", "0-1"):
+                win = "0-1" if black else "1-0"
+                outcome = "Win" if result == win else "Loss"
+            fields = [day, opponent, "Black" if black else "White", outcome, opening, clock,
+                      "Excluded" if excluded else "Included"]
+            self.games.append(Game(game_id, end, fields))
+        self.rows = self.games.copy()
+        self.query = ""
+        self.status = "All games"
+
+    def rowCount(self, parent=None):
+        return len(self.rows)
+
+    def columnCount(self, parent=None):
+        return len(self.columns)
+
+    def headerData(self, section, orientation, role):
+        if orientation == Qt.Horizontal and role == Qt.DisplayRole:
+            return self.columns[section]
+
+    def data(self, index, role):
+        if role in (Qt.DisplayRole, Qt.ToolTipRole) and index.isValid():
+            return self.rows[index.row()].fields[index.column()]
+
+    def sort(self, column, order):
+        self.games.sort(key=lambda game: game.end if column == 0 else game.fields[column].casefold(),
+                        reverse=order == Qt.DescendingOrder)
+        self.filter(self.query, self.status)
+
+    def filter(self, text, status):
+        self.beginResetModel()
+        self.query = text.strip().casefold()
+        self.status = status
+        self.rows = [g for g in self.games
+                     if (status == "All games" or g.fields[-1] == status)
+                     and (not self.query or self.query in " ".join(g.fields).casefold())]
+        self.endResetModel()
+
+
+class Games(QDialog):
+    def __init__(self, parent, db, player):
+        super().__init__(parent)
+        self.db = db
+        self.player = player
+        self.setWindowTitle("Games")
+        available = self.screen().availableGeometry()
+        self.resize(min(1080, available.width() - 40), min(680, available.height() - 65))
+        self.setStyleSheet("""
+            QTableView { border: 1px solid palette(mid); border-radius: 8px; background: palette(base); }
+            QHeaderView::section { background: palette(button); padding: 9px 4px; border: none;
+                                  border-bottom: 1px solid palette(mid); font-weight: 600; }
+            QTableView::item { padding: 0 6px; }
+        """)
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(20, 16, 20, 16)
+        layout.setSpacing(12)
+        layout.addWidget(QLabel(f"Games   ·   {player}", objectName="heading", textFormat=Qt.PlainText))
+        layout.addWidget(QLabel("Exclude games from future training. Your drafts and history stay intact. "
+                                "Use Ctrl or Shift to select several games.", objectName="muted", wordWrap=True))
+        filters = QHBoxLayout()
+        layout.addLayout(filters)
+        self.search = QLineEdit(placeholderText="Search by opponent, date or opening", accessibleName="Search games")
+        self.search.setClearButtonEnabled(True)
+        filters.addWidget(self.search, 1)
+        self.status = QComboBox(accessibleName="Training status")
+        self.status.addItems(["All games", "Included", "Excluded"])
+        filters.addWidget(self.status)
+        self.table = QTableView(accessibleName="Games")
+        self.model = GameRows(db, player)
+        self.table.setModel(self.model)
+        self.table.setShowGrid(False)
+        self.table.verticalHeader().hide()
+        self.table.verticalHeader().setDefaultSectionSize(38)
+        header = self.table.horizontalHeader()
+        header.setDefaultAlignment(Qt.AlignLeft | Qt.AlignVCenter)
+        header.setMinimumSectionSize(76)
+        for column, width in enumerate((112, 160, 84, 86, 220, 130, 113)):
+            header.resizeSection(column, width)
+        header.setSectionResizeMode(4, QHeaderView.Stretch)
+        self.table.setSelectionBehavior(QTableView.SelectRows)
+        self.table.setSelectionMode(QTableView.ExtendedSelection)
+        self.table.sortByColumn(0, Qt.DescendingOrder)
+        self.table.setSortingEnabled(True)
+        self.search.textChanged.connect(self.filter)
+        self.status.currentTextChanged.connect(self.filter)
+        layout.addWidget(self.table)
+        actions = QHBoxLayout()
+        layout.addLayout(actions)
+        self.count = QLabel(wordWrap=True, objectName="muted")
+        actions.addWidget(self.count, 1)
+        self.exclude = QPushButton("Exclude games")
+        self.restore = QPushButton("Restore games")
+        for button in (self.exclude, self.restore):
+            button.setAutoDefault(False)
+            actions.addWidget(button)
+        self.exclude.clicked.connect(lambda: self.set_excluded(True))
+        self.restore.clicked.connect(lambda: self.set_excluded(False))
+        close = QPushButton("Done", objectName="primary")
+        close.clicked.connect(self.accept)
+        actions.addWidget(close)
+        self.table.selectionModel().selectionChanged.connect(self.update_actions)
+        self.model.modelReset.connect(self.update_actions)
+        self.update_actions()
+
+    def filter(self):
+        self.model.filter(self.search.text(), self.status.currentText())
+
+    def selected_games(self):
+        return [self.model.rows[i.row()] for i in self.table.selectionModel().selectedRows()]
+
+    def update_actions(self):
+        selected = self.selected_games()
+        self.exclude.setEnabled(any(game.fields[-1] == "Included" for game in selected))
+        self.restore.setEnabled(any(game.fields[-1] == "Excluded" for game in selected))
+        if not self.model.games:
+            self.count.setText("Use Sync or Paste PGN on Home to add games.")
+        elif not self.model.rows:
+            self.count.setText("No matches. Try another search or filter.")
+        else:
+            self.count.setText(f"{len(self.model.rows)} of {len(self.model.games)} games  ·  {len(selected)} selected")
+
+    def set_excluded(self, excluded):
+        selected = self.selected_games()
+        try:
+            set_games_excluded(self.db, self.player, [game.id for game in selected], excluded)
+        except sqlite3.Error as error:
+            QMessageBox.warning(self, "Games", f"Could not save the selection. Please retry. {error}")
+            return
+        for game in selected:
+            game.fields[-1] = "Excluded" if excluded else "Included"
+        header = self.table.horizontalHeader()
+        self.model.sort(header.sortIndicatorSection(), header.sortIndicatorOrder())

@@ -6,14 +6,18 @@ The player should be able to start thinking about chess before learning how to c
 
 Keep the active player visible in the sidebar. Offer Home, New session, History, Statistics and Settings outside training. Clearing the Player field opens the saved collections. Offer **+ New player** in that list and below the field. Save the Chess.com username locally when the player clicks **Add player**. Return to Home and let the player choose Sync. Update drafts, history, progress and preferences together. Keep local PGN and demo collections distinct from online accounts.
 
-Use a dark charcoal surface and a warm board, or light surfaces and a cool board. Keep the transparent CTT64 logo on the sidebar. Use muted cyan and violet accents for selection and focus. Provide a light/dark switch. Pair color with labels, visible focus, selection marks and keyboard access. Hide the sidebar during calculation. There is no separate focus mode.
+Default to light surfaces and a cool board on first launch and for new players. Remember each player’s choice. Dark mode uses a charcoal surface and a warm board. Keep the transparent CTT64 logo on the sidebar. Use muted cyan and violet accents for selection and focus. Provide a light/dark switch. Pair color with labels, visible focus, selection marks and keyboard access. Hide the sidebar during calculation. There is no separate focus mode.
+
+Remember **Full screen** across launches and apply it to Home, training and Stockfish review. Keep a visible way to leave each screen. Ensure the selected item in a dropdown is readable in both themes.
+
+Open **Games** from the sidebar to search the whole active collection by date, opponent, side, result, opening or time control. Filter by Included or Excluded and use Ctrl or Shift to select several games to exclude or restore. After submission and during Stockfish review, **Exclude game** skips that game in future sessions. **Exclude position** skips that position wherever it recurs.
 
 ## First visit and Home
 
 1. Lead with “Would you play the same move again?” Offer username and Sync, Paste PGN and Try a sample position. Preview the sample board in the current theme.
-2. After the first Chess.com download, show “Finding interesting positions…” with Stockfish progress. Enable Quick practice as soon as a matching decision is available at a batch boundary or pause. Keep the reason for the choice hidden. Offer Stockfish setup when needed. If nothing matches, guide the player to prepare more positions, adjust filters or explicitly choose Unrestricted random.
+2. After the first Chess.com download, show “Finding interesting positions…” with Stockfish progress. Enable Quick practice as soon as a matching decision is available at a batch boundary or pause. Keep the reason for the choice hidden. Offer Stockfish setup when needed. If nothing matches, suggest adjusting filters or choosing Unrestricted random. If every game is excluded, point to Restore games in Games.
 3. On return, emphasize resuming the last draft. Show the session, progress and clock, plus access to other drafts. Provide New session, recent reviews and a small progress summary.
-4. Expose Stockfish setup and advanced limits in Settings. Explain what is being prepared and let players pause, resume or request more. A missing engine must leave unrestricted practice available.
+4. Expose Stockfish setup and advanced limits in Settings. Show progress as screening continues automatically through all included games. Let players pause and resume. A manual pause lasts for that player until resumed or the app restarts. A missing engine must leave unrestricted practice available.
 
 ## Session setup
 
@@ -49,6 +53,8 @@ Group thinking times at 1, 5 and 15 minutes. Each boundary starts the next group
 | Window | Keys | Action |
 |---|---|---|
 | Main | `Ctrl+1` through `Ctrl+4` | Open Home, New session, History or Statistics |
+| Main | `Ctrl+5` | Browse games and manage exclusions |
+| Main, training and Stockfish review | `F11` | Switch between full screen and windowed mode |
 | Main | `Ctrl+L`, `Ctrl+F`, `Ctrl+,` | Choose a player, search History or open Settings |
 | New session | `Ctrl+Enter` | Start training |
 | Training | `Ctrl+N`, `Ctrl+B`, `Enter` in the tree | Add a candidate, switch views or visit a branch |

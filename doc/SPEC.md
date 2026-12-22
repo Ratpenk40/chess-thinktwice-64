@@ -14,7 +14,8 @@ Offer a Chess.com username, one pasted PGN or a built-in sample. The sample work
 - Cache successfully imported complete months. Refresh the latest mutable month and any previously partial months, including one final refresh after month rollover. Retry failed months on the next sync. Deduplicate by player and stable game identifier (UUID or canonical game URL). Repeated sync must preserve attempts, flags and analysis.
 - Import completed standard live games for the requested player in Rapid, including classical-length games recorded as Rapid. Accept an explicit classical class if present. Preserve raw time control. Exclude Daily, blitz, bullet, variants and unrelated games. Identify the player's color from the game participants. Report unreadable games separately.
 - Display progress and totals for new, existing, skipped and failed records. Handle invalid usernames, no eligible games, throttling and offline use distinctly. Respect retry guidance. Cancel between requests and keep completed work. Allow local training after sync without a network connection.
-- Save the selected player locally. Switch games, drafts, history, statistics, flags and preferences together. Remember light or dark appearance, answer view and calculation preference per collection. Stockfish configuration is separate from import.
+- Save the selected player locally. Switch games, drafts, history, statistics, flags and preferences together. Start in light mode and remember appearance, answer view and calculation preference per collection. Save one full-screen preference across launches for Home, training and Stockfish review. Stockfish configuration is separate from import.
+- List every game for the active player. Allow excluding and restoring multiple games, including games already evaluated. Skip excluded games in future sessions and background screening. Preserve drafts, history, cached analysis and the exclusion across sync. The same position in another game remains eligible unless separately excluded.
 - Allow pasting a standard PGN into a separate offline collection. Choose a training color at import, keep the original PGN and index that side's main-line decisions. Keep existing games and attempts intact on repeated imports.
 
 ## 2. Create a session
@@ -30,7 +31,7 @@ Quick practice starts with one untimed position, immediate feedback and an optio
 
 ### Background screening
 
-Offer guided local Stockfish setup including automatic installation and selection of an existing executable. Keep an offline path without the engine. After import, prepare a bounded supply of positions for several sessions in the background. Show progress, pause, resume and a way to request more. Prioritize correction of submitted answers. Stop workers and engine processes on exit. Isolate results by game, position and engine settings. Preserve completed work across interruptions. Use the [screening rules](../GLOSSARY.md#selection-and-practice).
+Offer guided local Stockfish setup including automatic installation and selection of an existing executable. Keep an offline path without the engine. While the app is open, automatically screen all indexed decisions in the active player's included games. Start with decisions matching the current filters and publish results in batches. Show progress and allow pause and resume. Suspend screening during training and prioritize correction of submitted answers. Resume unfinished work on launch or return to Home. Stop workers and engine processes on exit. Isolate results by game, position and engine settings. Preserve completed work across interruptions. Use the [screening rules](../GLOSSARY.md#selection-and-practice).
 
 ## 3. Think and submit
 
@@ -59,7 +60,7 @@ Save drafts locally. Submit freezes the answer and elapsed time, then advances a
 
 Open Overview first. Offer Branches and linked Compare views, showing the player's comments alongside the original game and available analysis. Keep submitted answers read-only. Retain tables and graphs under Analysis details. Select a line and ply to view its static board and copy its complete FEN. Support Evaluation and Delta as primary plots with Heatmap in detailed analysis. See [plot definitions](METRICS.md#review-plots).
 
-History lists sessions, dates, player, mode, elapsed time, completion and a compact summary. Reopen attempts, including original text, variations, timing and corrections. Allow Favourite, Review later, Mastered and Exclude. Exclusion blocks future selection even after sync, across games reaching the same position. Preserve history and allow explicit undo. Offer a manual Review later pool. Automatic scheduling is deferred.
+History lists sessions, dates, player, mode, elapsed time, completion and a compact summary. Reopen attempts, including original text, variations, timing and corrections. Allow Favourite, Review later, Mastered and Exclude position. Exclude position blocks future selection even after sync, across games reaching the same position. Offer Exclude game separately after submission and in Stockfish review. Preserve history and allow explicit undo. Offer a manual Review later pool. Automatic scheduling is deferred.
 
 Show a compact progress summary on Home and a dedicated Statistics page for historical trends. Use the same player perspective, eligibility rules and denominators as session review.
 

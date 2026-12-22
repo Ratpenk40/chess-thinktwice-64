@@ -4,15 +4,35 @@ from pathlib import Path
 
 import chess.svg
 from PySide6.QtCore import Qt
-from PySide6.QtGui import QColor, QIcon, QPainter, QPalette, QPixmap
+from PySide6.QtGui import QColor, QIcon, QPainter, QPalette, QPixmap, QShortcut
 from PySide6.QtWidgets import QApplication, QCheckBox, QPushButton, QWidget
 
 
 ASSETS = Path(__file__).resolve().parents[2] / "assets"
 COMBO_STYLE = """
+    /* The native menu delegate can paint selected text on the ordinary background. */
+    QComboBox { combobox-popup: 0; }
+    QComboBox QAbstractItemView { padding: 4px; border: 1px solid palette(mid); outline: none; }
+    QComboBox QAbstractItemView::item { min-height: 28px; }
     QComboBox::drop-down { width: 24px; border: none; }
     QComboBox::down-arrow { image: url("%s"); width: 11px; height: 8px; }
 """ % (ASSETS / "chevron.svg").as_posix()
+
+
+class FullScreenSwitch(QCheckBox):
+    def __init__(self, window):
+        super().__init__("Full screen", window)
+        self.setToolTip("Switch between full screen and windowed mode (F11)")
+        QShortcut("F11", window, activated=self.toggle)
+        self.toggled.connect(self.apply_mode)
+
+    def follow(self, switch):
+        self.setChecked(switch.isChecked())
+        switch.toggled.connect(self.setChecked)
+        self.toggled.connect(switch.setChecked)
+
+    def apply_mode(self, enabled):
+        self.window().setWindowState(Qt.WindowFullScreen if enabled else Qt.WindowNoState)
 
 
 class ThemeSwitch(QCheckBox):
@@ -61,6 +81,7 @@ def apply_theme(home: QWidget, dark: bool):
         "New session": "M4 4H20V20H4Z M12 8V16 M8 12H16",
         "History": "M3 5V10H8 M3 10A9 9 0 1 1 5 18 M12 7V12L16 15",
         "Statistics": "M4 20H21 M6 16V11 M12 16V4 M18 16V8",
+        "Games": "M4 4H20V20H4Z M4 9H20 M4 14H20 M10 9V20",
         "Settings": "M3 7H7 M11 7H21 M3 17H13 M17 17H21 M7 5H11V9H7Z M13 15H17V19H13Z",
     }
     for button in home.sidebar.findChildren(QPushButton):
@@ -82,13 +103,11 @@ def apply_theme(home: QWidget, dark: bool):
                               border: 1px solid palette(mid); border-radius: 6px; }
         QComboBox QLineEdit, QSpinBox QLineEdit { padding: 0; border: none; min-height: 0; background: transparent; }
         QComboBox:focus, QLineEdit:focus { border-color: palette(highlight); }
-        QComboBox QAbstractItemView { padding: 4px; border: 1px solid palette(mid); outline: none; }
-        QComboBox QAbstractItemView::item { min-height: 28px; }
         QSpinBox { min-height: 30px; }
         QPushButton { padding: 8px 12px; border: 1px solid palette(mid); border-radius: 6px;
                       background: palette(base); font-weight: 500; }
         QPushButton:hover { background: palette(button); border-color: palette(highlight); }
-        #sidebar QPushButton { text-align: left; background: transparent; border-color: transparent; padding: 8px 12px; }
+        #sidebar QPushButton { text-align: left; background: transparent; border-color: transparent; padding: 7px 12px; }
         #sidebar QPushButton:hover, #sidebar QPushButton:checked { background: palette(button); }
         #sidebar QPushButton:checked { color: palette(highlight); font-weight: bold; }
         #sidebar QPushButton#newPlayer, QPushButton#link:enabled { color: palette(highlight); }

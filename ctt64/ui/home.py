@@ -6,7 +6,7 @@ from io import StringIO
 from itertools import islice
 
 import chess.pgn
-from PySide6.QtCore import Qt, QThread, Signal
+from PySide6.QtCore import Qt, QThread, QTimer, Signal
 from PySide6.QtGui import QPixmap, QShortcut
 from PySide6.QtSvgWidgets import QSvgWidget
 from PySide6.QtWidgets import (
@@ -18,12 +18,13 @@ from PySide6.QtWidgets import (
 from ctt64.analysis.engine import EngineTask, options, screening
 from ctt64.analysis.metrics import time_text
 from ctt64.analysis.review import history
-from ctt64.analysis.screen import DEFAULT_BOUNDS, Screen, comparison_running, filter_pool, preparation_batch
+from ctt64.analysis.screen import DEFAULT_BOUNDS, Screen, comparison_running, filter_pool, preparation_order
 from ctt64.analysis.statistics import statistics_rows, summarize
 from ctt64.library.sessions import CATEGORIES, LOCAL_PGN, MODES, PHASES, clock_text, draw, eligible, start_session
 from ctt64.library.sync import import_pgn, initialize, player_preferences, save_preferences, sync
 from ctt64.training.window import Training
-from .appearance import ASSETS, ThemeSwitch, apply_theme, board_svg
+from .appearance import ASSETS, FullScreenSwitch, ThemeSwitch, apply_theme, board_svg
+from .games import Games
 from .progress import Statistics
 
 
@@ -75,8 +76,13 @@ class Home(QWidget):
         self.path = path
         self.worker = None
         self.preparation = None
+        self.paused_players = set()
+        self.screen_timer = QTimer(self, singleShot=True)
+        self.screen_timer.timeout.connect(self.auto_prepare)
         self.weights = dict.fromkeys(CATEGORIES, 1)
         self.first_practice = False
+        self.finding_first = False
+        self.all_excluded = False
         interesting = {"Blunder", "Missed opportunity", "Difficult defence", "Critical decision"}
         self.first_weights = {name: int(name in interesting) for name in CATEGORIES}
         self.bounds = DEFAULT_BOUNDS
@@ -88,15 +94,15 @@ class Home(QWidget):
         self.sidebar.setObjectName("sidebar")
         root.addWidget(self.sidebar)
         menu = QVBoxLayout(self.sidebar)
-        menu.setContentsMargins(14, 14, 14, 18)
-        menu.setSpacing(4)
+        menu.setContentsMargins(14, 12, 14, 12)
+        menu.setSpacing(3)
         logo = QPixmap(str(ASSETS / "CTT64-Neon-Circuit.png"))
         logo.setDevicePixelRatio(logo.width() / 172)
         brand = QLabel(objectName="brand")
         brand.setAccessibleName("Chess ThinkTwice 64")
         brand.setPixmap(logo)
         menu.addWidget(brand, alignment=Qt.AlignHCenter)
-        menu.addSpacing(18)
+        menu.addSpacing(12)
         menu.addWidget(QLabel("PLAYER", objectName="eyebrow"))
         self.player = QComboBox()
         self.player.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
@@ -115,7 +121,7 @@ class Home(QWidget):
         self.player.addItem(self.NEW_PLAYER)
         if self.player.count() == 1:
             self.player.setCurrentIndex(-1)
-        selected = db.execute("SELECT player FROM selection").fetchone()
+        selected = db.execute("SELECT player, full_screen FROM selection").fetchone()
         if selected:
             self.player.setCurrentText(selected[0])
         self.last_player = self.player.currentText()
@@ -125,7 +131,7 @@ class Home(QWidget):
         new_player = QPushButton(self.NEW_PLAYER, objectName="newPlayer")
         new_player.clicked.connect(self.add_player)
         menu.addWidget(new_player)
-        menu.addSpacing(16)
+        menu.addSpacing(10)
         self.navigation = QButtonGroup(self)
         self.pages = QStackedWidget()
         for name in ("Home", "New session", "History", "Statistics"):
@@ -143,11 +149,18 @@ class Home(QWidget):
             QShortcut(shortcut, button, activated=button.click)
         self.navigation.button(self.HOME).setChecked(True)
         self.navigation.idClicked.connect(self.pages.setCurrentIndex)
+        games_button = QPushButton("Games")
+        games_button.setToolTip("Browse games and manage exclusions (Ctrl+5)")
+        QShortcut("Ctrl+5", games_button, activated=games_button.click)
+        games_button.clicked.connect(self.browse_games)
+        menu.addWidget(games_button)
         menu.addStretch()
         settings_button = QPushButton("Settings")
         settings_button.clicked.connect(self.configure)
         QShortcut("Ctrl+,", settings_button, activated=settings_button.click)
         menu.addWidget(settings_button)
+        self.full_screen = FullScreenSwitch(self)
+        menu.addWidget(self.full_screen)
         self.dark_mode = ThemeSwitch()
         menu.addWidget(self.dark_mode)
         self.dark_mode.toggled.connect(self.set_theme)
@@ -183,7 +196,7 @@ class Home(QWidget):
         self.preparation_label = QLabel()
         self.preparation_label.setWordWrap(True)
         self.prepare = QPushButton("Prepare positions")
-        self.prepare.clicked.connect(self.prepare_positions)
+        self.prepare.clicked.connect(self.toggle_preparation)
         progress.addWidget(self.preparation_label, 1)
         progress.addWidget(self.prepare)
         layout.addLayout(progress)
@@ -411,6 +424,9 @@ class Home(QWidget):
         self.change_player()
         available = self.screen().availableGeometry()
         self.resize(min(1060, available.width() - 32), min(720, available.height() - 64))
+        if selected:
+            self.full_screen.setChecked(bool(selected[1]))
+        self.full_screen.toggled.connect(self.remember_player)
 
     def choose_preset(self, name, start=False, previous=None):
         self.navigation.button(self.NEW_SESSION).click()
@@ -449,6 +465,7 @@ class Home(QWidget):
         import_pgn(sample, SAMPLE_PGN, False)
         attempt = start_session(sample, [(1, SAMPLE_PLY)], "Untimed", 0, 0, {"sample": True, "ranked": True})
         self.training = Training(sample, attempt, sample=True)
+        self.training.full_screen.follow(self.full_screen)
         self.training.closed.connect(sample.close)
         self.training.closed.connect(self.show)
         self.training.show()
@@ -536,8 +553,8 @@ class Home(QWidget):
         self.pause_preparation()
         self.sync_button.setText("Sync")
         self.preparation_label.clear()
-        self.prepare.setText("Prepare positions")
         self.name = self.player.currentText().strip().casefold()
+        self.prepare.setText("Resume screening" if self.name in self.paused_players else "Prepare positions")
         if self.player.findText(self.name) >= 0:
             self.last_player = self.name
         self.message.clear()
@@ -562,6 +579,8 @@ class Home(QWidget):
             self.weights = dict.fromkeys(CATEGORIES, 1)
             self.bounds = DEFAULT_BOUNDS
             self.refresh()
+        if self.isVisible() and self.name not in self.paused_players:
+            self.screen_timer.start(0)
 
     def save_player_settings(self):
         try:
@@ -733,6 +752,14 @@ class Home(QWidget):
         self.weights = self.bounds = None
         self.refresh()
 
+    def browse_games(self):
+        self.pause_preparation()
+        dialog = Games(self, self.db, self.name)
+        dialog.exec()
+        dialog.deleteLater()
+        self.refresh()
+        self.auto_prepare()
+
     def configure(self):
         self.pause_preparation()
         dialog = Screen(self)
@@ -743,15 +770,27 @@ class Home(QWidget):
         self.refresh()
         if accepted:
             self.prepare_positions()
+        else:
+            self.auto_prepare()
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        self.screen_timer.start(0)
+
+    def auto_prepare(self):
+        if (self.isVisible() and not self.worker and not self.preparation and self.sample_card.isHidden()
+                and self.name not in self.paused_players and str(self.path) != ":memory:"):
+            self.prepare_positions()
 
     def show_preparation(self):
-        visible = self.sample_card.isHidden() and (
+        visible = self.sample_card.isHidden() and not self.all_excluded and (
             self.preparation is not None or self.pages.currentIndex() in (self.HOME, self.NEW_SESSION)
         )
-        self.prepare.setVisible(visible)
+        self.prepare.setVisible(visible and bool(self.prepare.text()))
         self.preparation_label.setVisible(visible)
 
     def pause_preparation(self):
+        self.screen_timer.stop()
         if self.preparation:
             worker, self.preparation = self.preparation, None
             worker.stop()
@@ -759,50 +798,71 @@ class Home(QWidget):
             self.preparation_label.setText("Paused. Completed positions are saved.")
             self.show_preparation()
 
-    def prepare_positions(self):
+    def toggle_preparation(self):
         if self.preparation:
+            self.paused_players.add(self.name)
             self.pause_preparation()
             self.refresh()
+        else:
+            self.paused_players.discard(self.name)
+            self.prepare_positions()
+
+    def prepare_positions(self):
+        self.screen_timer.stop()
+        if self.preparation or self.name in self.paused_players:
             return
         settings = options(self.db)
-        if not self.pool:
-            self.preparation_label.setText("No matches. Try including early moves in New session.")
-            return
         if not settings["path"] or str(self.path) == ":memory:":
             self.preparation_label.setText("Choose Stockfish in Settings or use unrestricted practice.")
+            self.prepare.setText("")
+            self.show_preparation()
             return
         if comparison_running():
-            self.preparation_label.setText("A comparison is running. Try preparing again when it finishes.")
+            self.preparation_label.setText("Waiting for the current comparison to finish…")
+            self.screen_timer.start(1000)
             return
         scores = screening(self.db, settings, self.name)
-        batch = preparation_batch(self.pool, scores, settings.get("batch", 50))
-        if not batch:
-            self.preparation_label.setText("All matching positions are ready.")
+        # Prepare matching games first, then fill the cache for future filter changes.
+        targets = preparation_order(self.pool, scores)
+        queued = set(targets)
+        positions = self.db.execute("""SELECT game_id, ply FROM positions JOIN games ON games.id=game_id
+                                      WHERE player=? AND excluded=0""", (self.name,))
+        targets.extend(pair for pair in positions if pair not in scores and pair not in queued)
+        if not targets:
+            self.preparation_label.setText("All positions are ready.")
+            self.prepare.setText("")
+            self.show_preparation()
             return
         self.prepare.setText("Pause screening")
         self.preparation_label.setText("Preparing positions…")
-        self.preparation = EngineTask(self.path, settings, batch)
+        self.preparation = EngineTask(self.path, settings, targets)
         if self.first_practice:
             self.update_discovery(scores, settings)
         self.show_preparation()
         self.preparation.progress.connect(self.screen_progress)
+        self.preparation.updated.connect(self.screen_updated)
         self.preparation.finished.connect(self.screen_finished)
         self.preparation.start()
 
     def screen_progress(self, text):
         if self.preparation is not None and self.sender() is self.preparation:
-            if self.first_practice and self.pool and not self.quick.isEnabled():
+            if self.first_practice and self.finding_first:
                 self.discovery_hint.setText(f"Stockfish · {text}")
                 if self.pages.currentIndex() == self.HOME:
                     text = "Pause at any time. Completed results are saved."
             self.preparation_label.setText(text)
 
+    def screen_updated(self):
+        if self.preparation is not None and self.sender() is self.preparation:
+            self.refresh()
+
     def screen_finished(self):
         if self.preparation is not None and self.sender() is self.preparation:
-            self.preparation_label.setText(self.preparation.message)
+            message = self.preparation.message
+            complete = message == "Analysis complete."
+            self.preparation_label.setText("All positions are ready." if complete else message)
             self.preparation = None
-            self.prepare.setText("Prepare more")
-            self.show_preparation()
+            self.prepare.setText("" if complete else "Retry screening")
             self.refresh()
 
     def paste_pgn(self):
@@ -844,11 +904,16 @@ class Home(QWidget):
 
     def update_discovery(self, scores, settings):
         matches, _ = filter_pool(self.pool, scores, self.first_weights, DEFAULT_BOUNDS)
+        self.finding_first = False
         self.quick.setEnabled(bool(matches))
         self.setup_stockfish.setVisible(not settings["path"])
         if matches:
             title = "Your first position is ready"
             hint = "Choose Quick practice to revisit a decision from your games."
+        elif self.all_excluded:
+            title = "All games are excluded"
+            hint = "Open Games and choose Restore games to include them in training."
+            self.setup_stockfish.hide()
         elif not self.pool:
             title = "No positions match your filters"
             hint = "Open New session to include early moves or adjust the filters."
@@ -856,16 +921,19 @@ class Home(QWidget):
             title = "Find your first position with Stockfish"
             hint = ("Install or select Stockfish to find a decision worth revisiting. "
                     "For practice without an engine, choose New session → Unrestricted random.")
-        elif self.preparation:
-            title = "Finding interesting positions…"
-            hint = "Stockfish is checking your games for decisions worth revisiting."
         else:
             done = sum((game, ply) in scores for game, moves in self.pool.items() for ply, _ in moves)
             title = "No suitable position found yet" if done else "Find an interesting position"
             if done == sum(map(len, self.pool.values())):
                 hint = "Try different filters in New session, or choose Unrestricted random."
-            else:
+            elif self.preparation:
+                self.finding_first = True
+                title = "Finding interesting positions…"
+                hint = "Stockfish is checking your games for decisions worth revisiting."
+            elif self.prepare.text():
                 hint = f"Choose {self.prepare.text()} to check more of your games with Stockfish."
+            else:
+                hint = "Stockfish will check your games automatically."
         self.discovery_title.setText(title)
         self.discovery_hint.setText(hint)
 
@@ -898,6 +966,9 @@ class Home(QWidget):
         except (ValueError, OverflowError, OSError):
             self.dates = None
         self.date_error.setVisible(not self.dates)
+        self.all_excluded = self.sample_card.isHidden() and not self.pool and not self.db.execute(
+            "SELECT 1 FROM games WHERE player=? AND excluded=0 LIMIT 1", (self.name,)).fetchone()
+        self.show_preparation()
         if self.first_practice:
             self.update_discovery(scores, settings)
         self.sync_button.setEnabled(bool(self.name and self.name != LOCAL_PGN and self.dates))
@@ -914,6 +985,8 @@ class Home(QWidget):
             self.count.setText("Choose a positive position count and timed duration.")
         elif not self.dates:
             self.count.clear()
+        elif self.all_excluded:
+            self.count.setText("All games are excluded. Open Games and choose Restore games.")
         elif not self.pool:
             tip = "Include early moves or adjust filters." if self.skip.value() else "Check dates, opening, phases and Review later."
             self.count.setText("No eligible games. " + tip)
@@ -927,9 +1000,10 @@ class Home(QWidget):
     def remember_player(self):
         try:
             with self.db:
-                self.db.execute("INSERT OR REPLACE INTO selection VALUES (1,?)", (self.name,))
+                self.db.execute("INSERT OR REPLACE INTO selection(id, player, full_screen) VALUES (1,?,?)",
+                                (self.name, self.full_screen.isChecked()))
         except sqlite3.Error as error:
-            QMessageBox.warning(self, "Chess ThinkTwice 64", f"Could not save player: {error}")
+            QMessageBox.warning(self, "Chess ThinkTwice 64", f"Could not save player and display mode: {error}")
 
     def set_syncing(self, busy):
         for widget in (self.sidebar, self.dates_box, self.paste, self.sample, self.prepare, self.discovery,
@@ -969,10 +1043,11 @@ class Home(QWidget):
         self.player.blockSignals(False)
         self.change_player()
         self.opening.setCurrentText(opening)
+        self.screen_timer.stop()
         self.message.setText(result)
         if not result.startswith(("Sync complete.", "Cancelled.")):
             self.sync_button.setText("Retry sync")
-        elif self.pool and result.startswith("Sync complete."):
+        elif self.sample_card.isHidden() and result.startswith("Sync complete."):
             self.prepare_positions()
 
     def start_training(self, latest=False, *, previous=None):
@@ -1021,6 +1096,7 @@ class Home(QWidget):
     def open_attempt(self, attempt):
         self.pause_preparation()
         self.training = Training(self.db, attempt)
+        self.training.full_screen.follow(self.full_screen)
         self.training.closed.connect(self.return_home)
         self.training.navigate.connect(self.open_attempt)
         self.training.practice_again.connect(self.practice_again)

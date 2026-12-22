@@ -74,7 +74,8 @@ class TrainingTests(unittest.TestCase):
         db = sqlite3.connect(self.path)
         initialize(db)
         with db:
-            db.execute("INSERT INTO games VALUES(1,'white','example',100000,'600','C60','Black',0,6,?)",
+            db.execute("""INSERT INTO games(id,player,game_key,end_time,time_control,opening,opponent,black,plies,pgn)
+                          VALUES(1,'white','example',100000,'600','C60','Black',0,6,?)""",
                        (EXAMPLE,))
         start_session(db, [(1, 4)], "Untimed", 0, False)
         db.close()

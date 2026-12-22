@@ -19,7 +19,7 @@ python -m venv .venv
 Click **Try a sample position** to play offline. The sample disappears when you leave.
 
 1. Click **+ New player** in the sidebar, enter your Chess.com username and click **Add player**. Choose **Sync** to import rapid and classical games. Or click **Paste PGN…**, paste one game, choose your side, and click **Import game**.
-2. After your first download, follow **Set up Stockfish** if prompted. When a position is ready, choose **Quick practice**. To play without an engine, choose **New session → Unrestricted random**. For short games, choose **Include early moves**.
+2. After your first download, follow **Set up Stockfish** if prompted. Choose **Quick practice** as soon as a position is ready. Stockfish continues checking the active player’s games in the background. To skip setup, choose **New session → Unrestricted random**. For short games, choose **Include early moves**.
 3. Play on the board or type a move like `Nf3`. Use **Show as branches** to explore replies. Rank your strongest candidate first, then click **Submit** to reveal the original move. Choose **Practice again** to continue.
 
 **Exam** gives you six positions, two hours and one submission. Choose **Customize** under either preset to change the clock, feedback or filters. **Strict calculation** keeps the board fixed. **Unrestricted random** lets you train without screening.
@@ -28,4 +28,6 @@ For engine feedback, open **Settings** to install Stockfish on Windows x64 or ch
 
 Resume drafts on **Home** or search **History** with `Ctrl+F`. Open **Statistics** with `Ctrl+4`, choose a measure and break it down by **Phase**. Select **Endgame** to see your daily trend.
 
-Use the **Player** dropdown to switch players. Each player keeps their own **Dark mode** setting. Games and answers stay on your computer. [Keyboard shortcuts](doc/UX.md#keyboard-shortcuts)
+Open **Games** (`Ctrl+5`) to search, exclude or restore games. You can also tick **Exclude game** during review. Your drafts and history stay intact.
+
+Switch players in the **Player** dropdown. Light mode is the default. The app remembers **Dark mode** per player and **Full screen** (`F11`) across Home, training and Stockfish review. Games and answers stay on your computer. [Keyboard shortcuts](doc/UX.md#keyboard-shortcuts)

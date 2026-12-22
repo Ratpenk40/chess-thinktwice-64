@@ -82,6 +82,34 @@ class ReviewPolishTests(unittest.TestCase):
         self.assertEqual(dialog.ply, 1)
         self.assertEqual(dialog.linked.ply.value(), 2)
 
+    def test_stockfish_review_opens_in_selected_mode_and_f11_returns_to_windowed(self):
+        import_pgn(self.db, "1. e4 e5 *", False)
+        attempt = start_session(self.db, [(1, 0)], "Untimed", 0, 0)
+        save(self.db, attempt, [], 10, "skipped")
+        home = Home(self.db, ":memory:")
+        self.addCleanup(home.close)
+        home.show()
+        home.full_screen.click()
+        home.latest.click()
+        self.addCleanup(home.training.close)
+        modes = []
+
+        def inspect(dialog):
+            dialog.show()
+            self.app.processEvents()
+            modes.append(dialog.isFullScreen())
+            if dialog.isFullScreen():
+                QTest.keyClick(dialog, Qt.Key_F11)
+                self.app.processEvents()
+                self.assertFalse(dialog.isFullScreen())
+            dialog.reject()
+
+        with patch("ctt64.analysis.review.run_engine", return_value=None), patch.object(Comparison, "exec", inspect):
+            compare(home.training, self.db, attempt)
+            compare(home.training, self.db, attempt)
+        self.assertEqual(modes, [True, False])
+        self.assertFalse(home.full_screen.isChecked())
+
     def test_missing_engine_shows_reason_in_review_and_retry_shortcut(self):
         import_pgn(self.db, "1. d4 d5 *", False)
         attempt = start_session(self.db, [(1, 0)], "Untimed", 0, 0)

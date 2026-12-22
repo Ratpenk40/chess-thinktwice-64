@@ -87,6 +87,10 @@ def initialize(db: sqlite3.Connection):
             db.execute("BEGIN")
             db.execute("ALTER TABLE reports ADD COLUMN complete INTEGER NOT NULL DEFAULT 1")
             db.execute("ALTER TABLE reports ADD COLUMN updated_utc TEXT")
+    if "excluded" not in {row[1] for row in db.execute("PRAGMA table_info(games)")}:
+        db.execute("ALTER TABLE games ADD COLUMN excluded INTEGER NOT NULL DEFAULT 0")
+    if "full_screen" not in {row[1] for row in db.execute("PRAGMA table_info(selection)")}:
+        db.execute("ALTER TABLE selection ADD COLUMN full_screen INTEGER NOT NULL DEFAULT 0")
     preference_columns = {row[1] for row in db.execute("PRAGMA table_info(player_preferences)")}
     if "strict" not in preference_columns:
         db.execute("ALTER TABLE player_preferences ADD COLUMN strict INTEGER NOT NULL DEFAULT 0")
@@ -129,7 +133,7 @@ def initialize(db: sqlite3.Connection):
 def player_preferences(db, player: str) -> dict[str, bool]:
     row = db.execute("SELECT dark_mode, strict, branches FROM player_preferences WHERE player=?",
                      (player,)).fetchone()
-    dark, strict, branches = row or (True, False, False)
+    dark, strict, branches = row or (False, False, False)
     return dict(dark_mode=bool(dark), strict=bool(strict), branches=bool(branches))
 
 
@@ -137,7 +141,7 @@ def save_preferences(db, player: str, *, dark_mode=None, strict=None, branches=N
     with db:
         db.execute("""
             INSERT INTO player_preferences(player, dark_mode, strict, branches)
-            VALUES (:player, coalesce(:dark, 1), coalesce(:strict, 0), coalesce(:branches, 0))
+            VALUES (:player, coalesce(:dark, 0), coalesce(:strict, 0), coalesce(:branches, 0))
             ON CONFLICT(player) DO UPDATE SET dark_mode=coalesce(:dark, dark_mode),
                 strict=coalesce(:strict, strict), branches=coalesce(:branches, branches)
         """, dict(player=player, dark=dark_mode, strict=strict, branches=branches))

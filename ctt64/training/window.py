@@ -17,10 +17,10 @@ from PySide6.QtWidgets import (
 
 from ctt64.analysis.engine import EngineTask, options
 from ctt64.analysis.metrics import time_text
-from ctt64.analysis.review import compare
+from ctt64.analysis.review import compare, game_flag
 from ctt64.library.sessions import clock_text, encounter_text, position_key
 from ctt64.library.sync import player_preferences, save_preferences
-from ctt64.ui.appearance import COMBO_STYLE, board_svg
+from ctt64.ui.appearance import COMBO_STYLE, FullScreenSwitch, board_svg
 from ctt64.ui.board import MoveBoard
 from ctt64.ui.branches import BranchTree
 from .branches import branch_destination, draw_branches
@@ -125,6 +125,12 @@ class Training(QWidget):
         self.bar.addLayout(brand)
         bar = QHBoxLayout()
         bar.setSpacing(14)
+        self.full_screen = FullScreenSwitch(self)
+        bar.addWidget(self.full_screen)
+        self.back = QPushButton("Back to Home" if sample else "Close review", objectName="flat")
+        self.back.clicked.connect(self.close)
+        self.back.setVisible(sample)
+        bar.addWidget(self.back)
         self.bar.addLayout(bar)
         frame.addWidget(header)
         self.panes = QHBoxLayout()
@@ -165,9 +171,9 @@ class Training(QWidget):
         labels = QVBoxLayout()
         labels.setSpacing(3)
         labels.addWidget(QLabel("EXAM" if self.exam else "PRACTICE", objectName="tag"))
-        labels.addWidget(QLabel(f"Position {self.index + 1} of {len(rows)}", objectName="title"))
+        labels.addWidget(QLabel(f"Position {self.index + 1} of {len(rows)}", objectName="title", wordWrap=True))
         title.addLayout(labels)
-        self.clock = QLabel(alignment=Qt.AlignRight | Qt.AlignVCenter)
+        self.clock = QLabel(alignment=Qt.AlignRight | Qt.AlignVCenter, wordWrap=True)
         title.addWidget(self.clock, 1)
         right.addLayout(title)
         if self.exam:
@@ -340,13 +346,19 @@ class Training(QWidget):
         self.panes.setSpacing(margin)
         self.panes.setContentsMargins(margin, 16, margin, 16)
         self.panes.setDirection(QBoxLayout.TopToBottom if narrow else QBoxLayout.LeftToRight)
-        if narrow:
+        self.resize_board()
+        super().resizeEvent(event)
+
+    def resize_board(self):
+        if self.width() < 640:
             side = max(240, min(380, self.width() - 36, self.height() - 180))
         else:
             target = max(440, int(self.width() * .51))
-            side = max(240, min(720, target, self.width() - 360, self.height() - (255 if self.paper else 174)))
+            room = 255 if self.paper else 174
+            if self.review.count():
+                room = 270
+            side = max(240, min(720, target, self.width() - 360, self.height() - room))
         self.board.setFixedSize(side, side)
-        super().resizeEvent(event)
 
     def change_view(self, enabled):
         self.branches.setText("Written lines" if enabled else "Show as branches")
@@ -734,6 +746,7 @@ class Training(QWidget):
             button.setEnabled(False)
         for button in self.findChildren(QPushButton):
             button.hide()
+        self.back.show()
         if len(self.attempts) > 1 and not self.other_drafts:
             positions = QComboBox()
             for number in range(1, len(self.attempts) + 1):
@@ -743,8 +756,6 @@ class Training(QWidget):
             self.actions.addWidget(positions)
         if status == "cancelled":
             return
-        self.history.hide()
-        self.history_label.hide()
         pgn, settings, game_id = self.db.execute("""
             SELECT pgn, settings, game_id FROM games JOIN attempts ON game_id=games.id
             JOIN sessions ON sessions.id=session_id WHERE attempts.id=?
@@ -757,8 +768,11 @@ class Training(QWidget):
             if item["game_id"] == game_id and item["ply"] == self.current.ply():
                 result += f"   ·   Screening: {item['category']}"
                 break
-        self.review.addWidget(QLabel(result))
-        replay = QComboBox()
+        self.review.addWidget(QLabel(result, wordWrap=True))
+        self.resize_board()
+        self.history_label.setText("Original game")
+        replay = self.history
+        replay.clear()
         replay.addItem("Starting position")
         board = game.board()
         for move in moves:
@@ -778,8 +792,6 @@ class Training(QWidget):
 
         replay.currentIndexChanged.connect(show_ply)
         controls = QHBoxLayout()
-        controls.addWidget(QLabel("Original game"))
-        controls.addWidget(replay)
         copy_fen = QPushButton("Copy FEN")
         copy_fen.clicked.connect(lambda: QApplication.clipboard().setText(self.displayed.fen()))
         controls.addWidget(copy_fen)
@@ -790,22 +802,27 @@ class Training(QWidget):
 
         if self.sample:
             self.review.addWidget(QLabel("This sample is discarded when you leave."))
-            back = QPushButton("Back to Home")
-            back.clicked.connect(self.close)
-            self.actions.addWidget(back)
             return
 
         flags = QHBoxLayout()
-        flags.addWidget(QLabel("Decision flags"))
         self.key = position_key(self.current)
         marked = {row[0] for row in self.db.execute(
             "SELECT flag FROM flags WHERE player=? AND position_key=?", (self.player, self.key))}
-        for name in ("Favourite", "Review later", "Mastered", "Exclude"):
+        for name in ("Favourite", "Review later", "Mastered"):
             box = QCheckBox(name)
             box.setChecked(name in marked)
             box.toggled.connect(self.change_flag)
             flags.addWidget(box)
         self.review.addLayout(flags)
+        exclusions = QHBoxLayout()
+        position_flag = QCheckBox("Exclude position")
+        position_flag.setToolTip("Skip this position across all of this player’s games.")
+        position_flag.setChecked("Exclude" in marked)
+        position_flag.toggled.connect(self.change_flag)
+        exclusions.addWidget(position_flag)
+        self.exclude_game = game_flag(self.db, game_id)
+        exclusions.addWidget(self.exclude_game)
+        self.review.addLayout(exclusions)
 
         analysis = QPushButton("Compare with Stockfish", objectName="primary")
         analysis.clicked.connect(lambda: compare(self, self.db, self.attempt))
@@ -825,7 +842,8 @@ class Training(QWidget):
             with self.db:
                 query = ("INSERT OR IGNORE INTO flags VALUES (?,?,?)" if checked else
                          "DELETE FROM flags WHERE player=? AND position_key=? AND flag=?")
-                self.db.execute(query, (self.player, self.key, box.text()))
+                name = "Exclude" if box.text() == "Exclude position" else box.text()
+                self.db.execute(query, (self.player, self.key, name))
         except sqlite3.Error as error:
             box.blockSignals(True)
             box.setChecked(not checked)

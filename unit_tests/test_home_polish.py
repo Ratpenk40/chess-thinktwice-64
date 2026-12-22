@@ -209,6 +209,7 @@ class HomePolishTests(unittest.TestCase):
         home = self.home
         home.player.setCurrentText("")
         board = home.sample_board
+        home.dark_mode.setChecked(True)
         self.app.processEvents()
         # b4 is empty in the sample.
         image = board.grab().toImage()
@@ -218,6 +219,23 @@ class HomePolishTests(unittest.TestCase):
         self.app.processEvents()
         light = board.grab().toImage().pixelColor(*point)
         self.assertNotEqual(dark, light)
+
+    def test_selected_dropdown_text_has_contrast_in_both_themes(self):
+        home = self.home
+        home.navigation.button(home.NEW_SESSION).click()
+        for dark in (False, True, False):
+            home.dark_mode.setChecked(dark)
+            for box in (home.mode, home.feedback, home.player):
+                box.showPopup()
+                self.app.processEvents()
+                view = box.view()
+                row = view.visualRect(view.currentIndex()).adjusted(5, 4, -5, -4)
+                image = view.viewport().grab(row).toImage()
+                box.hidePopup()
+                # Measure the painted text and fill, excluding the row's focus outline.
+                lightness = [image.pixelColor(x, y).lightness()
+                             for x in range(min(110, image.width())) for y in range(image.height())]
+                self.assertGreater(max(lightness) - min(lightness), 110, (dark, box.currentText()))
 
     def test_reselect_a_saved_player_after_clearing_the_field(self):
         home = self.home

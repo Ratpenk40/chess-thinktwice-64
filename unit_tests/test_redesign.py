@@ -16,7 +16,7 @@ from ctt64.ui.home import Home
 from ctt64.training.decision import save
 from ctt64.analysis.engine import EngineTask, options
 from ctt64.analysis.install import install_stockfish
-from ctt64.analysis.screen import Screen, preparation_batch
+from ctt64.analysis.screen import Screen, preparation_order
 from ctt64.library.sessions import CATEGORIES, start_session
 from ctt64.library.sync import import_pgn, initialize
 from unit_tests.test_engine import SyntheticEngine
@@ -121,17 +121,22 @@ class RedesignTests(unittest.TestCase):
     @patch("ctt64.ui.home.screening", return_value={})
     @patch("ctt64.ui.home.options", return_value={"path": "mock"})
     @patch.object(EngineTask, "start")
-    def test_uninteresting_batch_offers_more_then_filter_recovery(self, start, settings, scores):
+    def test_uninteresting_batch_continues_then_offers_filter_recovery(self, start, settings, scores):
         home = self.home
         home.path = "synthetic.db"
         quick = self.download_games()
         scores.return_value = {(1, 0): (20, "Other")}
-        home.preparation.finished.emit()
+        home.preparation.updated.emit()
         self.assertFalse(quick.isEnabled())
-        self.assertIn("Prepare more", home.discovery_hint.text())
-        home.prepare.click()
+        self.assertEqual(home.prepare.text(), "Pause screening")
         scores.return_value.update({(1, 2): (301, "Critical decision"), (1, 4): (0, "Several options")})
+        home.skip.setValue(1)
+        home.preparation.updated.emit()
+        home.preparation.progress.emit("Screening position 3 of 3")
+        self.assertIn("filters", home.discovery_hint.text())
+        home.preparation.message = "Analysis complete."
         home.preparation.finished.emit()
+        self.assertTrue(home.prepare.isHidden())
         self.assertFalse(quick.isEnabled())
         self.assertIn("filters", home.discovery_hint.text())
         self.assertNotIn("Prepare more", home.discovery_hint.text())
@@ -167,16 +172,144 @@ class RedesignTests(unittest.TestCase):
         self.assertIn("ready", home.discovery_title.text())
         self.assertTrue(quick.isEnabled())
 
-    def test_screen_batch_is_bounded_and_resumes_missing_work_first(self):
+    @patch.object(EngineTask, "start")
+    @patch("ctt64.ui.home.options", return_value={"path": "mock", "batch": 1})
+    @patch("ctt64.ui.home.screening", return_value={(1, 0): (0, "Other")})
+    def test_background_prioritizes_filters_then_covers_the_active_collection(self, scores, settings, start):
+        home = self.home
+        import_pgn(self.db, "1. e4 e5 2. Nf3 Nc6 3. d4 *", False)
+        import_pgn(self.db, "1. d4 d5 *", False)
+        self.db.execute("UPDATE games SET player='another' WHERE id=2")
+        home.path = "synthetic.db"
+        home.skip.setValue(2)
+        home.player.setCurrentText("local pgn")
+        home.prepare_positions()
+        self.assertEqual(home.preparation.targets, [(1, 4), (1, 2)])
+        self.assertEqual([ply for ply, _ in home.pool[1]], [4])
+
+    @patch.object(EngineTask, "start")
+    @patch("ctt64.ui.home.options", return_value={"path": "mock", "batch": 1})
+    def test_screening_starts_on_reopen_and_resumes_after_training_unless_paused(self, settings, start):
+        import_pgn(self.db, "1. e4 e5 2. Nf3 *", False)
+        home = Home(self.db, "synthetic.db")
+        self.addCleanup(home.close)
+        home.show()
+        self.app.processEvents()
+        self.assertIsNotNone(home.preparation)
+        self.assertEqual(len(home.preparation.targets), 2)
+        home.skip.setValue(0)
+        home.choose_preset("Quick practice", start=True)
+        self.assertIsNone(home.preparation)
+        home.training.close()
+        self.app.processEvents()
+        self.assertIsNotNone(home.preparation)
+        home.prepare.click()
+        self.assertIsNone(home.preparation)
+        home.resume.click()
+        home.training.close()
+        self.app.processEvents()
+        self.assertIsNone(home.preparation)
+        home.prepare.click()
+        self.assertIsNotNone(home.preparation)
+
+    @patch.object(EngineTask, "start")
+    @patch("ctt64.ui.home.options", return_value={"path": "mock"})
+    def test_switch_player_automatically_screens_only_the_new_collection(self, settings, start):
+        home = self.home
+        home.path = "synthetic.db"
+        import_pgn(self.db, "1. e4 e5 *", False)
+        import_pgn(self.db, "1. d4 d5 *", False)
+        self.db.execute("UPDATE games SET player='another' WHERE id=2")
+        home.show()
+        home.player.setCurrentText("local pgn")
+        self.app.processEvents()
+        self.assertIsNotNone(home.preparation)
+        home.player.setCurrentText("another")
+        self.app.processEvents()
+        self.assertEqual(home.preparation.targets, [(2, 0)])
+
+    @patch.object(EngineTask, "start")
+    @patch("ctt64.ui.home.options", return_value={"path": "mock"})
+    def test_screening_does_not_analyse_excluded_games_even_outside_filters(self, settings, start):
+        from ctt64.library.sessions import set_games_excluded
+        import_pgn(self.db, "1. e4 e5 *", False)
+        import_pgn(self.db, "1. d4 d5 *", False)
+        set_games_excluded(self.db, "local pgn", [2], True)
+        home = self.home
+        home.path = "synthetic.db"
+        home.player.setCurrentText("local pgn")
+        home.prepare_positions()
+        self.assertEqual(home.preparation.targets, [(1, 0)])
+
+    @patch.object(EngineTask, "start")
+    @patch("ctt64.ui.home.options", return_value={"path": "mock"})
+    def test_sidebar_games_rebuilds_the_queue_and_future_draws(self, settings, start):
+        home = self.home
+        import_pgn(self.db, "1. e4 e5 *", False)
+        import_pgn(self.db, "1. d4 d5 *", False)
+        home.path = "synthetic.db"
+        home.skip.setValue(0)
+        home.player.setCurrentText("local pgn")
+        home.show()
+        self.app.processEvents()
+        previous = home.preparation
+        actions = {b.text(): b for b in home.sidebar.findChildren(QPushButton)}
+        self.assertIn("Games", actions)
+
+        def exclude(dialog):
+            self.assertIsNone(home.preparation)
+            dialog.table.selectRow(0)
+            dialog.exclude.click()
+            dialog.accept()
+
+        with patch("ctt64.ui.home.Games.exec", exclude):
+            actions["Games"].click()
+        self.assertEqual(len(home.pool), 1)
+        self.assertIsNot(home.preparation, previous)
+        self.assertEqual(home.preparation.targets, [(next(iter(home.pool)), 0)])
+
+    @patch.object(EngineTask, "start")
+    @patch("ctt64.ui.home.options", return_value={"path": "mock"})
+    def test_background_retries_after_an_ongoing_comparison(self, settings, start):
+        home = self.home
+        home.path = "synthetic.db"
+        import_pgn(self.db, "1. e4 e5 *", False)
+        home.player.setCurrentText("local pgn")
+        with patch("ctt64.ui.home.comparison_running", side_effect=[True, False]):
+            home.show()
+            self.app.processEvents()
+            self.assertIsNone(home.preparation)
+            self.assertTrue(home.screen_timer.isActive())
+            home.screen_timer.timeout.emit()
+        start.assert_called_once()
+
+    def test_all_excluded_games_can_be_restored_without_changing_filters(self):
+        from ctt64.library.sessions import set_games_excluded
+        home = self.home
+        import_pgn(self.db, "1. e4 e5 *", False)
+        set_games_excluded(self.db, "local pgn", [1], True)
+        home.player.setCurrentText("local pgn")
+        home.skip.setValue(0)
+        home.choose_preset("Quick practice")
+        self.assertIn("Games", home.count.text())
+        self.assertIn("excluded", home.count.text())
+        self.assertFalse(home.train.isEnabled())
+        set_games_excluded(self.db, "local pgn", [1], False)
+        home.refresh()
+        self.assertTrue(home.train.isEnabled())
+
+    def test_screening_covers_distinct_games_first_and_skips_cached_decisions(self):
         pool = {i: [(1, str(i)), (3, str(i + 100))] for i in range(60)}
-        batch = preparation_batch(pool, {(0, 1): (0, "Other")}, 18)
-        self.assertEqual(len(set(g for g, _ in batch)), 18)
-        self.assertNotIn((0, 1), batch)
-        self.assertEqual(preparation_batch({1: [(1, "a")]}, {(1, 1): (0, "Other")}, 10), [])
+        queue = preparation_order(pool, {(0, 1): (0, "Other")})
+        self.assertEqual({g for g, _ in queue[:60]}, set(pool))
+        self.assertEqual(len(set(queue)), 119)
+        self.assertNotIn((0, 1), queue)
+        self.assertEqual(preparation_order({1: [(1, "a")]}, {(1, 1): (0, "Other")}), [])
 
     def test_import_prepares_positions_and_training_pauses_screening(self):
         class Worker(QObject):
             progress = Signal(str)
+            updated = Signal()
             finished = Signal()
             running = False
 
@@ -402,7 +535,7 @@ class RedesignTests(unittest.TestCase):
             launch.assert_not_called()
             self.assertIn("comparison", home.preparation_label.text())
 
-    def test_two_background_batches_fill_a_file_backed_pool_without_repeats(self):
+    def test_background_batches_fill_the_pool_without_another_click_or_repeats(self):
         folder = tempfile.TemporaryDirectory()
         self.addCleanup(folder.cleanup)
         path = Path(folder.name) / "ctt64.db"
@@ -419,13 +552,14 @@ class RedesignTests(unittest.TestCase):
         engine = SyntheticEngine()
         engine.close = Mock()
         with patch("chess.engine.SimpleEngine.popen_uci", return_value=engine):
-            for total in (1, 2):
-                home.prepare.click()
-                self.assertTrue(home.preparation.wait(5000))
-                self.app.processEvents()
-                self.assertIsNone(home.preparation)
-                self.assertEqual(len(home.scores), total)
             home.prepare.click()
+            self.assertTrue(home.preparation.wait(5000))
+            self.app.processEvents()
+            self.assertIsNone(home.preparation)
+            self.assertEqual(len(home.scores), 2)
+            self.assertNotIn("Prepare more", home.prepare.text())
+            home.prepare_positions()
+            self.assertTrue(home.prepare.isHidden())
             self.assertIsNone(home.preparation)
             self.assertIn("ready", home.preparation_label.text())
 

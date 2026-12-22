@@ -326,6 +326,8 @@ class EngineTask(QThread):
             else:
                 self.progress.emit(f"Screening position {index} of {len(self.targets)}")
                 analysis.screen()
+                if index % settings.get("batch", 50) == 0 and index < len(self.targets):
+                    self.updated.emit()
 
     def save_report(self, db, report, complete):
         if complete and report["choices"]:

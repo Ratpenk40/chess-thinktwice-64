@@ -238,7 +238,7 @@ class SessionTests(unittest.TestCase):
         second = home.training
         self.assertEqual(second.index, 1)
         self.assertIn("+02:34", second.clock.text())
-        self.assertFalse(second.findChildren(QCheckBox))
+        self.assertEqual([box.text() for box in second.findChildren(QCheckBox)], ["Full screen"])
         self.assertFalse(any("Played" in label.text() for label in second.findChildren(QLabel)))
         with self.assertRaisesRegex(ValueError, "unlocks"):
             Training(self.db, first.attempt)
@@ -379,7 +379,7 @@ class SessionTests(unittest.TestCase):
         home.train.click()
         self.assertEqual(home.training.index, 5)
         self.assertIn("119:25", home.training.clock.text())
-        self.assertFalse(home.training.findChildren(QCheckBox))
+        self.assertEqual([box.text() for box in home.training.findChildren(QCheckBox)], ["Full screen"])
         home.training.finish_exam()
         self.assertIn("Position 2", home.training.message.text())
         home.training.go_to(1)
@@ -458,18 +458,20 @@ class SessionTests(unittest.TestCase):
         self.assertEqual(len(home.training.attempts), 1)
         self.assertEqual(home.training.mode, "Untimed")
         home.training.persist("skipped")
-        for box in home.training.findChildren(QCheckBox):
-            box.click()
+        position_flags = {"Favourite", "Review later", "Mastered", "Exclude position"}
+        boxes = {b.text(): b for b in home.training.findChildren(QCheckBox)}
+        for name in position_flags:
+            boxes[name].click()
         home.training.close()
         self.assertFalse(home.games)
         home.review.setChecked(True)
         self.assertFalse(home.games)
         self.assertTrue(eligible(self.db, "eve", 0, 200000, "", 2))
         home.latest.click()
-        for box in home.training.findChildren(QCheckBox):
-            self.assertTrue(box.isChecked())
-            if box.text() == "Exclude":
-                box.click()
+        boxes = {b.text(): b for b in home.training.findChildren(QCheckBox)}
+        for name in position_flags:
+            self.assertTrue(boxes[name].isChecked())
+        boxes["Exclude position"].click()
         home.training.close()
         self.assertEqual(len(home.games), 2)
         self.assertFalse(eligible(self.db, "eve", 0, 200000, "", 2, review=True))

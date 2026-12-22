@@ -73,7 +73,7 @@ def comparison_running():
                for task in QCoreApplication.instance().findChildren(EngineTask))
 
 
-def preparation_batch(pool, scores, limit):
+def preparation_order(pool, scores):
     # Cover distinct games first so a batch can supply a full session.
     first, rest = [], []
     for game, moves in pool.items():
@@ -84,7 +84,7 @@ def preparation_batch(pool, scores, limit):
             rest.extend(pending)
     random.shuffle(first)
     random.shuffle(rest)
-    return first[:limit] + rest[:max(0, limit - len(first))]
+    return first + rest
 
 
 def filter_pool(games, scores, weights, bounds):
