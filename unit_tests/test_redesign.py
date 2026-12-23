@@ -433,6 +433,26 @@ class RedesignTests(unittest.TestCase):
             self.assertFalse(brand.pixmap().isNull())
             self.assertEqual(brand.accessibleName(), "Chess ThinkTwice 64")
 
+    def test_preset_cards_describe_the_settings_opened_by_customize(self):
+        import_pgn(self.db, "1. e4 e5 *", False)
+        home = self.home
+        home.player.setCurrentText("local pgn")
+        home.show()
+        for name, count, details, settings in [
+            ("Quick practice", "1 position", "Untimed · Immediate feedback", (1, "Untimed", 0, 0)),
+            ("Exam", "6 positions", "120 min shared · One submission", (6, "Shared", 7200, 2)),
+        ]:
+            with self.subTest(name=name):
+                home.navigation.button(home.HOME).click()
+                button = next(b for b in home.presets.findChildren(QPushButton)
+                              if b.accessibleName() == "Customize " + name)
+                labels = [label.text() for label in button.parentWidget().findChildren(QLabel)]
+                self.assertIn(count, labels)
+                self.assertIn(details, labels)
+                button.click()
+                self.assertEqual((home.size_input.value(), home.mode.currentText(), home.seconds,
+                                  home.feedback.currentIndex()), settings)
+
     def test_customize_presets_keep_filters_and_restore_exam_screening(self):
         import_pgn(self.db, "1. d4 d5 *", False)
         home = self.home

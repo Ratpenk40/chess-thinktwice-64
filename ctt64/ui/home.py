@@ -4,6 +4,7 @@ from contextlib import closing
 from datetime import date, datetime, time, timedelta, timezone
 from io import StringIO
 from itertools import islice
+from typing import NamedTuple
 
 import chess.pgn
 from PySide6.QtCore import Qt, QThread, QTimer, Signal
@@ -33,6 +34,17 @@ SAMPLE_PGN = ('[White "You"]\n[Black "Sample"]\n\n'
               '1. e4 c5 2. Nf3 d6 3. d4 cxd4 4. Nxd4 Nf6 5. Nc3 a6 6. Be3 e5 '
               '7. Nb3 Be6 8. f3 Be7 9. Qd2 O-O 10. O-O-O Nbd7 11. Nd5 Nxd5 12. exd5 *')
 SAMPLE_PLY = 20
+
+
+class SessionPreset(NamedTuple):
+    count: int
+    mode: str
+    seconds: int
+    feedback: int
+
+
+QUICK_PRACTICE = SessionPreset(1, "Untimed", 0, 0)
+EXAM = SessionPreset(6, "Shared", 7200, 2)
 
 
 class ImportThread(QThread):
@@ -270,27 +282,28 @@ class Home(QWidget):
         choices = QHBoxLayout(self.presets)
         choices.setContentsMargins(0, 2, 0, 2)
         choices.setSpacing(12)
-        for name, count, details in (
-            ("Quick practice", "1 position", "Untimed · Immediate feedback"),
-            ("Exam", "6 positions", "120 min shared · One submission"),
-        ):
+        self.session_presets = {"Quick practice": QUICK_PRACTICE, "Exam": EXAM}
+        for name, preset in self.session_presets.items():
             panel = QFrame(objectName="card")
             choices.addWidget(panel, 1)
             column = QVBoxLayout(panel)
             column.setContentsMargins(16, 14, 16, 14)
             column.setSpacing(10)
+            count = "1 position" if preset.count == 1 else f"{preset.count} positions"
+            clock = preset.mode if preset.mode == "Untimed" else f"{preset.seconds // 60} min {preset.mode.lower()}"
+            feedback = ("Immediate feedback", "Delayed feedback", "One submission")[preset.feedback]
             column.addWidget(QLabel(count, objectName="section"))
-            column.addWidget(QLabel(details, objectName="muted", wordWrap=True))
+            column.addWidget(QLabel(f"{clock} · {feedback}", objectName="muted", wordWrap=True))
             row = QHBoxLayout()
             column.addLayout(row)
             start = QPushButton(name, objectName="link")
-            if name == "Quick practice":
+            if preset is QUICK_PRACTICE:
                 self.quick = start
-            start.clicked.connect(lambda checked, preset=name: self.choose_preset(preset, start=True))
+            start.clicked.connect(lambda checked, key=name: self.choose_preset(key, start=True))
             row.addWidget(start, 1)
             customize = QPushButton("Customize")
             customize.setAccessibleName("Customize " + name)
-            customize.clicked.connect(lambda checked, preset=name: self.choose_preset(preset))
+            customize.clicked.connect(lambda checked, key=name: self.choose_preset(key))
             row.addWidget(customize)
         home.addWidget(self.presets)
         recent = QHBoxLayout()
@@ -349,7 +362,6 @@ class Home(QWidget):
         session.addWidget(self.setup)
         self.size_input = QSpinBox()
         self.size_input.setRange(0, 2147483647)
-        self.size_input.setValue(6)
         settings.addRow("Positions", self.size_input)
         self.mode = QComboBox()
         self.mode.addItems(MODES)
@@ -362,16 +374,16 @@ class Home(QWidget):
             field.setSuffix(suffix)
             duration.addWidget(field)
             self.duration.append(field)
-        self.duration[0].setValue(2)
         self.feedback = QComboBox()
         self.feedback.addItems(["After each position", "After the session", "Exam (edit until submission)"])
-        self.feedback.setCurrentIndex(2)
+        self.set_session_fields(*EXAM)
         settings.addRow("Duration", duration)
         settings.addRow("Feedback", self.feedback)
         self.strict = QCheckBox("Strict calculation · Type moves with a fixed board")
         self.strict.toggled.connect(self.save_player_settings)
         settings.addRow(self.strict)
         self.mode.currentTextChanged.connect(self.set_budget)
+        self.mode.currentTextChanged.connect(self.check_settings)
         for field in [self.size_input, *self.duration]:
             field.valueChanged.connect(self.check_settings)
         self.count = QLabel()
@@ -434,14 +446,11 @@ class Home(QWidget):
         self.full_screen.toggled.connect(self.remember_player)
 
     def choose_preset(self, name, start=False, previous=None):
+        preset = self.session_presets[name]
         self.navigation.button(self.NEW_SESSION).click()
-        exam = name == "Exam"
-        self.size_input.setValue(6 if exam else 1)
-        self.mode.setCurrentText("Shared" if exam else "Untimed")
-        self.set_budget(self.mode.currentText(), 7200 if exam else 0)
-        self.feedback.setCurrentIndex(2 if exam else 0)
+        self.set_session_fields(*preset)
         self.weights = self.first_weights if self.first_practice else None
-        if exam:
+        if preset is EXAM:
             self.weights = dict.fromkeys(CATEGORIES, 1)
         self.bounds = DEFAULT_BOUNDS if self.weights else None
         self.refresh()
@@ -742,10 +751,7 @@ class Home(QWidget):
                                  self.seconds, self.feedback.currentIndex())
         if selected or self.draft:
             self.draft, count, mode, seconds, delayed = selected or self.new_settings
-            self.size_input.setValue(count)
-            self.mode.setCurrentText(mode)
-            self.set_budget(mode, seconds)
-            self.feedback.setCurrentIndex(delayed)
+            self.set_session_fields(count, mode, seconds, delayed)
         self.cancel.setVisible(bool(self.draft))
         self.resume.setVisible(bool(self.draft))
         self.draft_info.setVisible(bool(self.draft))
@@ -783,14 +789,19 @@ class Home(QWidget):
             return
         self.update_attempt()
 
+    def set_session_fields(self, count, mode, seconds, feedback):
+        self.size_input.setValue(count)
+        self.mode.setCurrentText(mode)
+        self.set_budget(mode, seconds)
+        self.feedback.setCurrentIndex(feedback)
+
     def set_budget(self, mode, seconds=None):
         if seconds is None:
-            seconds = 7200 if mode == "Shared" else 1200
+            seconds = EXAM.seconds if mode == "Shared" else 1200
         hours, rest = divmod(seconds, 3600)
         for field, value in zip(self.duration, (hours, rest // 60, rest % 60)):
             field.setEnabled(mode != "Untimed")
             field.setValue(value)
-        self.check_settings()
 
     def unrestricted(self):
         self.weights = self.bounds = None
