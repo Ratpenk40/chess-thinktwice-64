@@ -152,8 +152,8 @@ def run_engine(parent, db, targets, attempt=None, deadline=None, *, settings=Non
     QMessageBox.information(parent, "Stockfish", task.message)
 
 
-def comparison_running():
-    return any(task.attempt and task.isRunning()
+def comparison_running(attempts=None):
+    return any(task.attempt and (attempts is None or task.attempt in attempts) and task.isRunning()
                for task in QCoreApplication.instance().findChildren(EngineTask))
 
 

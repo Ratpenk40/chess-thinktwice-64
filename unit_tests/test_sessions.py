@@ -13,6 +13,7 @@ from PySide6.QtWidgets import (
     QApplication, QCheckBox, QComboBox, QDialog, QLabel, QMessageBox, QPushButton, QTableWidget,
 )
 
+from ctt64.analysis.engine import EngineTask
 from ctt64.analysis.review import history
 from ctt64.ui.home import Home
 from ctt64.training.decision import load, position
@@ -113,6 +114,94 @@ class SessionTests(unittest.TestCase):
         self.app.processEvents()
         next_button = next(b for b in window.findChildren(QPushButton) if b.text() == "Next")
         self.assertTrue(window.rect().contains(next_button.mapTo(window, next_button.rect().bottomRight())))
+
+    def test_history_confirms_before_deleting_only_the_selected_session(self):
+        self.db.execute("PRAGMA foreign_keys=ON")
+        draft = start_session(self.db, [(1, 2), (2, 2)], "Shared", 600, 1)
+        selected = start_session(self.db, [(3, 2), (4, 2)], "Shared", 600, 1)
+        other = start_session(self.db, [(5, 2)], "Untimed", 0, 0)
+        with self.db:
+            self.db.execute("UPDATE attempts SET status='submitted' WHERE id>=?", (selected,))
+            self.db.execute("INSERT INTO reports(attempt,profile,data) SELECT id,'{}','{}' FROM attempts "
+                            "WHERE status='submitted'")
+            self.db.execute("INSERT INTO screened(profile,game_id,ply,score,category) VALUES ('test',3,2,10,'Other')")
+            self.db.execute("INSERT INTO flags VALUES ('alice','key','Favourite')")
+        home = self.home
+        home.update_attempt()
+        home.search_history()
+        home.find_session.setText("Session 2")
+        self.assertEqual(home.history.currentData(), selected)
+        self.assertIn("Delete session", [b.text() for b in home.findChildren(QPushButton) if b.isVisible()])
+        with patch.object(QMessageBox, "question", return_value=QMessageBox.No) as prompt:
+            home.delete_session.click()
+        _, _, text, buttons, default = prompt.call_args.args
+        self.assertIn("Session 2", text)
+        self.assertIn("alice", text)
+        self.assertEqual((buttons, default), (QMessageBox.Yes | QMessageBox.No, QMessageBox.No))
+        self.assertEqual(self.db.execute("SELECT count(*) FROM attempts").fetchone()[0], 5)
+        with patch.object(QMessageBox, "question", return_value=QMessageBox.Yes):
+            home.delete_session.click()
+        self.assertEqual(self.db.execute("SELECT id FROM sessions ORDER BY id").fetchall(), [(1,), (3,)])
+        self.assertEqual(self.db.execute("SELECT id FROM attempts ORDER BY id").fetchall(),
+                         [(draft,), (draft + 1,), (other,)])
+        self.assertEqual(self.db.execute("SELECT attempt FROM reports").fetchall(), [(other,)])
+        self.assertEqual(self.db.execute("SELECT count(*) FROM games").fetchone()[0], 8)
+        self.assertEqual(self.db.execute("SELECT game_id FROM screened").fetchall(), [(3,)])
+        self.assertEqual(self.db.execute("SELECT flag FROM flags").fetchall(), [("Favourite",)])
+        self.assertEqual(home.history.count(), 1)
+        self.assertEqual(home.history.currentData(), other)
+        self.assertEqual(home.draft, draft)
+        self.assertIn("1 pending", home.progress.text())
+
+    def test_history_waits_for_a_running_review_of_any_position_in_the_selected_session(self):
+        first = start_session(self.db, [(1, 2), (2, 2)], "Shared", 600, 0)
+        other = start_session(self.db, [(3, 2)], "Untimed", 0, 0)
+        with self.db:
+            self.db.execute("UPDATE attempts SET status='skipped'")
+        home = self.home
+        home.update_attempt()
+        home.search_history()
+        home.history.setCurrentIndex(home.history.findData(first))
+        task = EngineTask(":memory:", {}, [(2, 2)], first + 1)
+        task.setParent(self.app)
+        self.addCleanup(task.setParent, None)
+        with patch.object(task, "isRunning", return_value=True), \
+             patch.object(QMessageBox, "question", return_value=QMessageBox.Yes):
+            home.delete_session.click()
+            self.assertEqual(home.history.count(), 2)
+            self.assertIn("Stockfish", home.message.text())
+            home.history.setCurrentIndex(home.history.findData(other))
+            home.delete_session.click()
+        self.assertEqual(home.history.count(), 1)
+        self.assertEqual(home.history.currentData(), first)
+
+    def test_failed_delete_rolls_back_and_last_cancelled_session_can_be_removed(self):
+        first = start_session(self.db, [(1, 2), (2, 2)], "Shared", 600, 0)
+        with self.db:
+            self.db.execute("UPDATE attempts SET status='cancelled'")
+            self.db.execute("UPDATE attempts SET status='submitted' WHERE id=?", (first,))
+            self.db.execute("INSERT INTO reports(attempt,profile,data,complete) VALUES (?,'{}','{}',0)", (first,))
+            self.db.execute("CREATE TRIGGER block_delete BEFORE DELETE ON sessions "
+                            "BEGIN SELECT RAISE(ABORT, 'read only'); END")
+        home = self.home
+        home.update_attempt()
+        home.search_history()
+        home.find_session.setText("no match")
+        self.assertFalse(home.delete_session.isEnabled())
+        home.find_session.clear()
+        with patch.object(QMessageBox, "question", return_value=QMessageBox.Yes):
+            home.delete_session.click()
+            self.assertIn("read only", home.message.text())
+            self.assertEqual(self.db.execute("SELECT count(*) FROM attempts").fetchone()[0], 2)
+            self.assertEqual(self.db.execute("SELECT attempt FROM reports").fetchone(), (first,))
+            self.db.execute("DROP TRIGGER block_delete")
+            home.delete_session.click()
+        self.assertEqual(home.history.count(), 0)
+        self.assertTrue(home.empty_history.isVisible())
+        self.assertFalse(home.delete_session.isEnabled())
+        self.assertTrue(home.recent.isHidden())
+        home.navigation.button(home.STATISTICS).click()
+        self.assertTrue(home.empty_stats.isVisible())
 
     def test_cancel_preserves_answers_drafts_and_screening(self):
         home = self.home

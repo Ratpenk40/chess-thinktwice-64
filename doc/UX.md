@@ -36,6 +36,10 @@ Keep the board and answer editor side by side when space permits. Show the side 
 - **Limits.** Up to five candidates, three complete continuation paths per candidate and ten plies including the candidate. Collapse inactive branches and show board previews only for the selection. Explain a limit before accepting another move and preserve the draft. Existing longer answers remain accessible.
 - **Strict calculation.** Keep both answer views available as notation. Suppress movable pieces, board previews, replay and comparison until feedback unlocks.
 
+## History
+
+Select a finished or cancelled session and choose **Delete session**. Show the player and session in a **Yes / No** confirmation with **No** selected. Deleting removes the session’s answers, times and reports, then refreshes History and Statistics. Keep games, flags, cached searches and drafts. If Stockfish is still reviewing that session, ask the player to retry when it finishes.
+
 ## Correction and statistics
 
 Show the engine version, preset, perspective, decision and continuation depth limits, line count, threads and time limit on every review tab. **Engine settings** opens the recorded limits for editing. **Analyse again** tries changes in this review and returns to the same tab. A cancelled or failed search leaves the previous view intact. Set defaults for future reviews under **Settings → Stockfish**.

@@ -406,6 +406,10 @@ class Home(QWidget):
         self.summary.clicked.connect(lambda: history(self, self.db, self.history.currentData()))
         buttons.addWidget(self.latest)
         buttons.addWidget(self.summary)
+        buttons.addStretch()
+        self.delete_session = QPushButton("Delete session")
+        self.delete_session.clicked.connect(self.delete_past_session)
+        buttons.addWidget(self.delete_session)
         past.addStretch()
         self.latest.clicked.connect(lambda: self.start_training(True))
         stats = self.pages.widget(self.STATISTICS).widget().layout()
@@ -606,10 +610,44 @@ class Home(QWidget):
         self.history_info.setVisible(found)
         self.latest.setEnabled(found)
         self.summary.setEnabled(found)
+        self.delete_session.setEnabled(found)
         self.show_history_info()
 
     def show_history_info(self):
         self.history_info.setText(self.history.currentData(Qt.ToolTipRole) or "")
+
+    def delete_past_session(self):
+        first = self.history.currentData()
+        label = self.history.currentText()
+        answer = QMessageBox.question(
+            self, "Delete session", f"Are you sure you want to delete this session for {self.name}?\n\n{label}\n\n"
+            "This permanently deletes its answers, times and reports and updates your statistics. "
+            "Your games and flags will stay.",
+            QMessageBox.Yes | QMessageBox.No, QMessageBox.No)
+        if answer != QMessageBox.Yes:
+            return
+        try:
+            with self.db:
+                rows = self.db.execute("""
+                    SELECT session_id, attempts.id, status, player FROM attempts JOIN games ON games.id=game_id
+                    WHERE session_id=(SELECT session_id FROM attempts WHERE id=?)
+                """, (first,)).fetchall()
+                if not rows or any(status == "draft" or player != self.name for _, _, status, player in rows):
+                    self.message.setText("Choose a finished or cancelled session for this player.")
+                    return
+                if comparison_running({row[1] for row in rows}):
+                    self.message.setText("Stockfish is still reviewing this session. Try again when it finishes.")
+                    return
+                session = rows[0][0]
+                self.db.execute("DELETE FROM reports WHERE attempt IN (SELECT id FROM attempts WHERE session_id=?)",
+                                (session,))
+                self.db.execute("DELETE FROM attempts WHERE session_id=?", (session,))
+                self.db.execute("DELETE FROM sessions WHERE id=?", (session,))
+        except sqlite3.Error as error:
+            self.message.setText(f"Could not delete session. Please retry. {error}")
+            return
+        self.update_attempt()
+        self.message.setText(f"Session {session} deleted.")
 
     def update_attempt(self, preferred_first=None):
         self.past_sessions = []
