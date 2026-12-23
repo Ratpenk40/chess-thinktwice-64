@@ -223,6 +223,10 @@ class Branches(ScrollablePage):
 
     def refresh(self, report):
         self.paths = report["paths"].copy()
+        self.candidate_labels = {
+            key: f"Candidate {choice['index'] + 1}"
+            for choice in report["choices"] for key in choice["lines"]
+        }
         start = self.paths["Best play"][0]
         lines = report.get("engine_lines", [])
         for rank in range(2, 5):
@@ -275,7 +279,7 @@ class Branches(ScrollablePage):
         for prefix, item in nodes.items():
             names = self.sources_by_prefix[prefix]
             # A shared first move can belong to every reply of one candidate.
-            labels = dict.fromkeys(name.partition(", line ")[0] for name in names)
+            labels = dict.fromkeys(self.candidate_labels.get(name, name) for name in names)
             item.setText(1, " · ".join(labels) if len(names) > 1 else "".join(names))
             item.setToolTip(1, " · ".join(names))
         self.tree.expandAll()
@@ -317,8 +321,9 @@ class LinkedLines(ScrollablePage):
             line.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
             line.setMinimumContentsLength(9)
             line.setAccessibleName("Left line" if not index else "Right line")
-            line.addItems(list(self.paths))
-            line.setCurrentText(name)
+            for key in self.paths:
+                line.addItem(key, key)
+            line.setCurrentIndex(line.findData(name))
             line.currentIndexChanged.connect(self.update_range)
             self.lines.append(line)
             heading = QHBoxLayout()
@@ -353,7 +358,7 @@ class LinkedLines(ScrollablePage):
         self.update_range()
 
     def update_range(self):
-        self.ply.setMaximum(max(len(self.paths[line.currentText()]) - 1 for line in self.lines))
+        self.ply.setMaximum(max(len(self.paths[line.currentData()]) - 1 for line in self.lines))
         self.show_ply()
 
     def show_ply(self):
@@ -361,7 +366,7 @@ class LinkedLines(ScrollablePage):
         self.previous.setEnabled(ply > 0)
         self.next.setEnabled(ply < self.ply.maximum())
         for i, line in enumerate(self.lines):
-            name = line.currentText()
+            name = line.currentData()
             path = self.paths[name]
             index = min(ply, len(path) - 1)
             point = path[index]

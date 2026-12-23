@@ -91,6 +91,19 @@ class CorrectionTests(unittest.TestCase):
         self.assertEqual(view.tree.topLevelItem(0).childCount(), 1)
         self.assertEqual(view.tree.topLevelItem(0).child(0).text(0), "d4")
 
+    def test_shared_branch_uses_candidate_ownership_without_parsing_line_names(self):
+        choice = self.report["choices"][0]
+        paths = self.report["paths"]
+        for index, key in enumerate(("Quiet", "Attack")):
+            paths[key] = paths.pop(choice["lines"][index])
+            choice["lines"][index] = key
+        view = self.open().branches
+        shared = view.tree.topLevelItem(0).child(0).child(0)
+        self.assertEqual(shared.text(1), "Candidate 1 · Original game")
+        view.tree.setCurrentItem(shared)
+        self.assertIn("Develop", view.notes.toPlainText())
+        self.assertIn("Pressure", view.notes.toPlainText())
+
     def test_branches_can_overlay_independent_stockfish_alternatives_as_they_arrive(self):
         dialog = self.open()
         view = dialog.branches
@@ -154,6 +167,15 @@ class CorrectionTests(unittest.TestCase):
         self.assertLess(left.right(), right.left())
         QTest.mouseClick(tree.viewport(), Qt.LeftButton, pos=right.center())
         self.assertEqual(dialog.branches.fen, self.report["paths"]["Best play"][1]["fen"])
+
+    def test_compare_keeps_the_selected_path_and_note_when_captions_match(self):
+        view = self.open().linked
+        line = view.lines[0]
+        line.setCurrentText("Candidate 1, line 2")
+        line.setItemText(line.currentIndex(), "Candidate 1, line 1")
+        view.ply.setValue(3)
+        self.assertEqual(view.fens[0], self.report["paths"]["Candidate 1, line 2"][3]["fen"])
+        self.assertIn("Pressure", view.labels[0].text())
 
     def test_compare_steps_together_and_holds_shorter_line_at_its_end(self):
         dialog = self.open()

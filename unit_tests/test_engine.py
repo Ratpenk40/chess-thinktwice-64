@@ -473,8 +473,10 @@ class SearchTests(unittest.TestCase):
             dialog.selector.setCurrentIndex(0)
             dialog.grid.selectRow(dialog.grid.rowCount() - 1)
             fen = dialog.fen
+            dialog.grid.item(dialog.grid.currentRow(), 0).setText("Played in the game")
             job.analyse(self.db)
             self.assertEqual(dialog.selector.currentIndex(), 0)
+            self.assertEqual(dialog.selected_line, "Original game")
             self.assertEqual(dialog.fen, fen)
             self.assertEqual(dialog.grid.currentRow(), dialog.grid.rowCount() - 1)
             self.assertIsNotNone(dialog.report["game_score"])

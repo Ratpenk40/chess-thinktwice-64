@@ -548,7 +548,7 @@ class Comparison(QDialog):
         if report == self.report:
             return
         current = self.grid.currentRow()
-        selected = (self.grid.item(current, 0).text(), self.points[current][0]) if current >= 0 else None
+        selected = self.points[current][0] if current >= 0 else None
         vertical = self.grid.verticalScrollBar().value()
         horizontal = self.grid.horizontalScrollBar().value()
         active = self.engine_rank, self.ply
@@ -604,7 +604,7 @@ class Comparison(QDialog):
                     score += " · " + point["terminal"]
                 cost = point["loss"] if point["loss"] is not None else "—"
                 add_row(self.grid, [name, ply, point["san"], score, cost])
-                self.points.append((ply, point))
+                self.points.append(((name, ply), point))
         self.draw_plot()
         self.grid.resizeColumnsToContents()
         name, ply = selected or (names[0], 0)
@@ -663,8 +663,7 @@ class Comparison(QDialog):
     def select(self, row, *_):
         if row < 0:
             return
-        ply, point = self.points[row]
-        name = self.grid.item(row, 0).text()
+        (name, ply), point = self.points[row]
         move = chess.Move.from_uci(point["uci"]) if ply else None
         self.display(name, ply, len(self.report["paths"][name]) - 1, point["fen"], move)
 
