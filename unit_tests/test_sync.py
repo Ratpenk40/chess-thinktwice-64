@@ -14,7 +14,7 @@ from PySide6.QtWidgets import QApplication, QComboBox, QDialog, QLabel, QMessage
 from ctt64.ui.home import Home, date_range
 from ctt64.training.decision import context, game_heading, load, position, save
 from ctt64.library.sessions import LOCAL_PGN, draw, eligible, start_session
-from ctt64.library.sync import import_pgn, initialize, sync
+from ctt64.library.sync import import_pgn, initialize, sync, sync_games
 
 
 JAN = "https://api.chess.com/pub/player/alice/games/2024/01"
@@ -170,6 +170,19 @@ class SyncTests(unittest.TestCase):
         home.player.setCurrentText("bob")
         self.assertFalse(home.latest.isEnabled())
         self.fetch.assert_not_called()
+
+    def test_cancel_between_months_reports_status_and_resumes_at_next_month(self):
+        self.fetch.side_effect = [[JAN, FEB], [game("a")]]
+        result = sync_games(self.db, "alice", *ALL, Mock(), Mock(side_effect=[False, True]))
+        self.assertEqual(result.status, "cancelled")
+        self.assertIn("1 new", result.message)
+        self.assertEqual(self.db.execute("SELECT month FROM complete_months").fetchall(), [("2024/01",)])
+
+        self.fetch.side_effect = [[JAN, FEB], [game("b", end_time=DAY + 31 * 86400)]]
+        result = sync_games(self.db, "alice", *ALL, Mock(), lambda: False)
+        self.assertEqual(result.status, "complete")
+        self.assertEqual(self.fetch.call_args.args[0], FEB)
+        self.assertEqual(self.db.execute("SELECT count(*) FROM games").fetchone()[0], 2)
 
     def test_network_failure_cancel_and_retry(self):
         result = self.run_sync([JAN, FEB], [game("a")], URLError("offline"))

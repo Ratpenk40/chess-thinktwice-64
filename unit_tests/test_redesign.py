@@ -18,7 +18,7 @@ from ctt64.analysis.engine import EngineTask, options
 from ctt64.analysis.install import install_stockfish
 from ctt64.analysis.screen import Screen, preparation_order
 from ctt64.library.sessions import CATEGORIES, start_session
-from ctt64.library.sync import import_pgn, initialize
+from ctt64.library.sync import SyncResult, import_pgn, initialize, sync_games
 from unit_tests.test_engine import SyntheticEngine
 
 
@@ -49,13 +49,12 @@ class RedesignTests(unittest.TestCase):
 
     def download_games(self):
         from unit_tests.test_sync import ALL, JAN, game
-        from ctt64.library.sync import sync
         home = self.home
         home.player.setCurrentText("alice")
         home.skip.setValue(0)
         home.show()
         with patch("ctt64.library.sync.fetch", side_effect=[[JAN], [game("first")]]):
-            result = sync(self.db, "alice", *ALL, Mock(), lambda: False)
+            result = sync_games(self.db, "alice", *ALL, Mock(), lambda: False)
         home.worker = Mock(result=result)
         home.finish_sync()
         return next(b for b in home.findChildren(QPushButton) if b.text() == "Quick practice")
@@ -571,9 +570,11 @@ class RedesignTests(unittest.TestCase):
         home.path = "synthetic.db"
         with patch("ctt64.ui.home.options", return_value={"path": "mock"}), \
              patch.object(EngineTask, "start") as launch:
-            home.worker = Mock(result="Cancelled. Completed months were saved.")
+            home.worker = Mock(result=SyncResult("cancelled", "Stopped after January."))
             home.finish_sync()
             launch.assert_not_called()
-            home.worker = Mock(result="Sync complete. 1 new, 0 existing.")
+            self.assertEqual(home.sync_button.text(), "Sync")
+            home.worker = Mock(result=SyncResult("complete", "Imported one game."))
             home.finish_sync()
+            self.assertEqual(home.message.text(), "Imported one game.")
             launch.assert_called_once()

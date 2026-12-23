@@ -21,7 +21,7 @@ from ctt64.analysis.review import history
 from ctt64.analysis.screen import DEFAULT_BOUNDS, Screen, comparison_running, filter_pool, preparation_order
 from ctt64.analysis.statistics import statistics_rows, summarize
 from ctt64.library.sessions import CATEGORIES, LOCAL_PGN, MODES, PHASES, clock_text, draw, eligible, start_session
-from ctt64.library.sync import import_pgn, initialize, player_preferences, save_preferences, sync
+from ctt64.library.sync import SyncResult, import_pgn, initialize, player_preferences, save_preferences, sync_games
 from ctt64.training.window import Training
 from .appearance import ASSETS, FullScreenSwitch, ThemeSwitch, apply_theme, board_svg
 from .board_settings import BoardSettings
@@ -47,10 +47,10 @@ class ImportThread(QThread):
     def run(self):
         try:
             with closing(sqlite3.connect(self.path)) as db:
-                self.result = sync(db, self.player, *self.dates, self.progress.emit,
-                                   self.isInterruptionRequested)
+                self.result = sync_games(db, self.player, *self.dates, self.progress.emit,
+                                         self.isInterruptionRequested)
         except sqlite3.Error as error:
-            self.result = f"Could not save games: {error}"
+            self.result = SyncResult("failed", f"Could not save games: {error}")
 
 
 def date_range(first: str, last: str, local_pgn=False) -> tuple[int, int]:
@@ -1088,10 +1088,10 @@ class Home(QWidget):
         self.change_player()
         self.opening.setCurrentText(opening)
         self.screen_timer.stop()
-        self.message.setText(result)
-        if not result.startswith(("Sync complete.", "Cancelled.")):
+        self.message.setText(result.message)
+        if result.status == "failed":
             self.sync_button.setText("Retry sync")
-        elif self.sample_card.isHidden() and result.startswith("Sync complete."):
+        elif result.status == "complete" and self.sample_card.isHidden():
             self.prepare_positions()
 
     def start_training(self, latest=False, *, previous=None):

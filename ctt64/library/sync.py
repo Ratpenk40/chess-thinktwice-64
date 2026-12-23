@@ -6,6 +6,7 @@ import sqlite3
 from collections import Counter
 from datetime import datetime, timezone
 from http.client import HTTPException
+from typing import Literal, NamedTuple
 from urllib.error import HTTPError
 from urllib.parse import quote, unquote, urlsplit
 from urllib.request import Request, urlopen
@@ -274,13 +275,23 @@ def game_values(record: dict, player: str, start: int, stop: int):
     return game, black, values
 
 
-def sync(db, player, start, stop, progress, cancelled):
+class SyncResult(NamedTuple):
+    status: Literal["complete", "cancelled", "failed"]
+    message: str
+
+
+def sync(db, player, start, stop, progress, cancelled) -> str:
+    """Keep the text summary for callers that only display import totals."""
+    return sync_games(db, player, start, stop, progress, cancelled).message
+
+
+def sync_games(db, player, start, stop, progress, cancelled) -> SyncResult:
     player = player.strip().casefold()
     if not player or player in (".", "..", LOCAL_PGN):
-        return "Enter a Chess.com username."
+        return SyncResult("failed", "Enter a Chess.com username.")
     base = f"https://api.chess.com/pub/player/{quote(player, safe='')}/games"
     counts = Counter()
-    message = "Sync complete."
+    status, message = "complete", "Sync complete."
     now = datetime.now(timezone.utc).timestamp()
     archives = None
     try:
@@ -288,7 +299,7 @@ def sync(db, player, start, stop, progress, cancelled):
         archives = fetch(base + "/archives", "archives")
         for index, url in enumerate(archives, 1):
             if cancelled():
-                message = "Cancelled. Completed months were saved."
+                status, message = "cancelled", "Cancelled. Completed months were saved."
                 break
             # Only use the year and month from the public list.
             match = re.search(r"/games/(\d{4})/(\d{2})/?$", str(url))
@@ -324,6 +335,7 @@ def sync(db, player, start, stop, progress, cancelled):
                 if complete:
                     db.execute("INSERT OR IGNORE INTO complete_months VALUES (?,?)", (player, label))
     except HTTPError as error:
+        status = "failed"
         counts["failed"] += 1
         if error.code == 404 and archives is None:
             message = "Player not found. Check the username."
@@ -335,8 +347,9 @@ def sync(db, player, start, stop, progress, cancelled):
         else:
             message = f"Chess.com returned HTTP {error.code}. Try Sync again later."
     except (OSError, HTTPException, ValueError) as error:
+        status = "failed"
         counts["failed"] += 1
         message = f"Could not read archives ({error}). Check your connection and retry Sync."
     totals = ", ".join(f"{counts[key]} {key}" for key in
                        ("new", "existing", "skipped", "unreadable", "failed"))
-    return f"{message} {totals}."
+    return SyncResult(status, f"{message} {totals}.")
