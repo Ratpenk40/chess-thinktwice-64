@@ -19,7 +19,9 @@ from PySide6.QtWidgets import (
 from ctt64.analysis.engine import EngineTask, options, screening
 from ctt64.analysis.metrics import session_time_text
 from ctt64.analysis.review import history
-from ctt64.analysis.screen import DEFAULT_BOUNDS, Screen, comparison_running, filter_pool, preparation_order
+from ctt64.analysis.screen import (
+    DEFAULT_BOUNDS, Screen, comparison_running, filter_pool, preparation_order, screening_counts,
+)
 from ctt64.analysis.statistics import statistics_rows, summarize
 from ctt64.library.sessions import CATEGORIES, LOCAL_PGN, MODES, PHASES, clock_text, draw, eligible, start_session
 from ctt64.library.sync import SyncResult, import_pgn, initialize, player_preferences, save_preferences, sync_games
@@ -977,9 +979,9 @@ class Home(QWidget):
             hint = ("Install or select Stockfish to find a decision worth revisiting. "
                     "For practice without an engine, choose New session → Unrestricted random.")
         else:
-            done = sum((game, ply) in scores for game, moves in self.pool.items() for ply, _ in moves)
+            done, total = screening_counts(self.pool, scores)
             title = "No suitable position found yet" if done else "Find an interesting position"
-            if done == sum(map(len, self.pool.values())):
+            if done == total:
                 hint = "Try different filters in New session, or choose Unrestricted random."
             elif self.preparation:
                 self.finding_first = True
@@ -1011,8 +1013,7 @@ class Home(QWidget):
                 self.scores = scores
                 self.games, labels = filter_pool(self.pool, self.scores, self.weights, self.bounds)
                 self.labels = labels if self.weights else None
-                total = sum(map(len, self.pool.values()))
-                done = sum((game, ply) in self.scores for game, moves in self.pool.items() for ply, _ in moves)
+                done, total = screening_counts(self.pool, scores)
                 self.source = ("Stratified" if self.weights else "Random") + f" · screened {done}/{total}"
                 if done < total:
                     self.source += " (partial)"

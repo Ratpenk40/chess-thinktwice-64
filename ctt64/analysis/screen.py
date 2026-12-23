@@ -157,15 +157,27 @@ def comparison_running(attempts=None):
                for task in QCoreApplication.instance().findChildren(EngineTask))
 
 
-def preparation_order(pool, scores):
-    # Cover distinct games first so a batch can supply a full session.
-    first, rest = [], []
+def pending_by_game(pool, scores):
+    """Yield unscreened decisions for each game using the active profile's scores."""
     for game, moves in pool.items():
         pending = [(game, ply) for ply, _ in moves if (game, ply) not in scores]
         if pending:
-            first.append(random.choice(pending))
-            pending.remove(first[-1])
-            rest.extend(pending)
+            yield pending
+
+
+def screening_counts(pool, scores):
+    total = sum(map(len, pool.values()))
+    remaining = sum(map(len, pending_by_game(pool, scores)))
+    return total - remaining, total
+
+
+def preparation_order(pool, scores):
+    # Cover distinct games first so a batch can supply a full session.
+    first, rest = [], []
+    for pending in pending_by_game(pool, scores):
+        first.append(random.choice(pending))
+        pending.remove(first[-1])
+        rest.extend(pending)
     random.shuffle(first)
     random.shuffle(rest)
     return first + rest
@@ -344,9 +356,9 @@ class Screen(QDialog):
 
     def update_batch(self):
         scores = screening(self.home.db, self.settings, self.home.name)
-        pool = [(game, ply) for game, moves in self.home.pool.items() for ply, key in moves]
-        self.pending = [item for item in pool if item not in scores]
-        self.status.setText(f"Screened {len(pool) - len(self.pending)} of {len(pool)} matching positions")
+        total = sum(map(len, self.home.pool.values()))
+        self.pending = [item for group in pending_by_game(self.home.pool, scores) for item in group]
+        self.status.setText(f"Screened {total - len(self.pending)} of {total} matching positions")
 
     def save_engine(self):
         with self.home.db:

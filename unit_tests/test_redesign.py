@@ -14,7 +14,7 @@ from PySide6.QtWidgets import QApplication, QLabel, QMessageBox, QPushButton
 
 from ctt64.ui.home import Home
 from ctt64.training.decision import save
-from ctt64.analysis.engine import EngineTask, options
+from ctt64.analysis.engine import EngineTask, options, profile
 from ctt64.analysis.install import install_stockfish
 from ctt64.analysis.screen import Screen, preparation_order
 from ctt64.library.sessions import CATEGORIES, start_session
@@ -304,6 +304,34 @@ class RedesignTests(unittest.TestCase):
         self.assertEqual(len(set(queue)), 119)
         self.assertNotIn((0, 1), queue)
         self.assertEqual(preparation_order({1: [(1, "a")]}, {(1, 1): (0, "Other")}), [])
+
+    def test_home_and_settings_skip_only_positions_screened_with_the_active_profile(self):
+        import_pgn(self.db, "1. e4 e5 2. Nf3 Nc6 3. Bb5 *", False)
+        import_pgn(self.db, "1. d4 d5 *", False)
+        settings = dict(options(self.db), path=sys.executable)
+        key = profile(self.db, settings, "screen")
+        self.db.execute("INSERT INTO engine_options VALUES(1, ?)", (json.dumps(settings),))
+        self.db.execute("INSERT INTO screened VALUES(?, 1, 0, 20, 'Other', 0)", (key,))
+        home = self.home
+        home.skip.setValue(0)
+        home.player.setCurrentText("local pgn")
+        home.path = "synthetic.db"
+        with patch.object(EngineTask, "start"):
+            home.prepare_positions()
+        targets = home.preparation.targets
+        self.assertEqual({game for game, _ in targets[:2]}, {1, 2})
+        self.assertCountEqual(targets, [(1, 2), (1, 4), (2, 0)])
+        self.assertIn("screened 1/4", home.source)
+
+        panel = Screen(home)
+        self.addCleanup(panel.close)
+        self.assertIn("Screened 1 of 4", panel.status.text())
+        with patch("ctt64.analysis.screen.run_engine") as run:
+            panel.screen()
+        self.assertCountEqual(run.call_args.args[2], targets)
+        panel.fields["screen"].setValue(settings["screen"] + 1)
+        self.assertIn("Screened 0 of 4", panel.status.text())
+        self.assertCountEqual(panel.pending, [*targets, (1, 0)])
 
     def test_import_prepares_positions_and_training_pauses_screening(self):
         class Worker(QObject):
