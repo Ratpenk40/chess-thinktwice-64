@@ -4,7 +4,7 @@ from collections import Counter
 from statistics import mean
 
 from ctt64.library.sessions import CATEGORIES, PHASES
-from .metrics import decision_metrics
+from .metrics import decision_metrics, decision_totals
 
 
 def saved_object(raw) -> dict:
@@ -116,25 +116,11 @@ def statistics_rows(db, player: str) -> list[dict]:
 
 def summarize(rows: list[dict]) -> dict:
     counts = Counter(row["status"] for row in rows)
-    measured = [row["metrics"] for row in rows if row["metrics"] is not None]
+    measured = [(row["legal"], row["metrics"]) for row in rows if row["metrics"] is not None]
     times = [row["seconds"] for row in rows if row["status"] == "submitted" and row["seconds"] is not None]
     result = dict(sessions=len({row["session"] for row in rows}), submitted=counts["submitted"],
                   skipped=counts["skipped"], cancelled=counts["cancelled"], analysed=len(measured),
                   pending=counts["submitted"] - len(measured), unknown_time=counts["submitted"] - len(times))
     result["seconds"] = (mean(times) if times else None, len(times))
-    for key in ("loss", "change", "generation_loss", "ranking_loss"):
-        values = [m[key] for m in measured if m[key] is not None]
-        result[key] = (mean(values) if values else None, len(values))
-
-    def hits(values):
-        known = [value for value in values if value is not None]
-        return sum(known), len(known)
-
-    for key in (1, 3, 5, "considered", "selected_best", "anticipated"):
-        result[key] = hits(m[key] for m in measured)
-    result["multi_selected_best"] = hits(m["selected_best"] for m in measured if m["candidate_count"] > 1)
-    for key in ("player", "opponent"):
-        result[key] = hits(move for m in measured for move in m[key])
-    for k in (3, 5):
-        result[f"fewer_{k}"] = sum(row["legal"] < k for row in rows if row["legal"] is not None)
+    result.update(decision_totals(measured))
     return result

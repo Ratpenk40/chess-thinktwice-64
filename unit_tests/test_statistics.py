@@ -3,6 +3,7 @@ import sqlite3
 import unittest
 
 from ctt64.analysis import statistics
+from ctt64.analysis.metrics import summary
 from ctt64.library.sessions import LOCAL_PGN, start_session
 from ctt64.library.sync import import_pgn, initialize
 
@@ -73,6 +74,16 @@ class StatisticsTests(unittest.TestCase):
         self.assertEqual(result["player"], (1, 2))
         self.assertEqual(result["opponent"], (1, 1))
         self.assertEqual(result["anticipated"], (1, 1))
+
+        session = summary([report, other])
+        self.assertIn("Mean decision loss   25.0 cp   (1 measured)", session)
+        self.assertIn("Mean change from game   +15.0 cp   (1 measured)", session)
+        self.assertIn("Top 1   0/2", session)
+        self.assertIn("Top 3   1/1   ·   1 with fewer than 3 choices", session)
+        self.assertIn("Top 5   1/1   ·   1 with fewer than 5 choices", session)
+        self.assertIn("Subsequent player moves   1/2", session)
+        self.assertIn("Opponent replies   1/1", session)
+        self.assertIn("Anticipated a strong first reply   1/1", session)
 
     def test_prior_encounters_use_presentation_order_not_creation_or_completion_order(self):
         for _ in range(4):

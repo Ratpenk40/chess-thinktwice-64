@@ -68,9 +68,26 @@ def decision_metrics(report):
     return result
 
 
-def fraction(values):
-    known = [value for value in values if value is not None]
-    return f"{sum(known)}/{len(known)}" if known else "Unavailable (0)"
+def decision_totals(decisions: list[tuple[int, dict]]) -> dict:
+    """Aggregate analysed decisions, keeping a separate sample for each measure."""
+    measured = [metrics for _, metrics in decisions]
+    totals = {}
+    for key in ("loss", "change", "generation_loss", "ranking_loss"):
+        values = [m[key] for m in measured if m[key] is not None]
+        totals[key] = (mean(values) if values else None, len(values))
+
+    def hits(values):
+        known = [value for value in values if value is not None]
+        return sum(known), len(known)
+
+    for key in (1, 3, 5, "considered", "selected_best", "anticipated"):
+        totals[key] = hits(m[key] for m in measured)
+    totals["multi_selected_best"] = hits(m["selected_best"] for m in measured if m["candidate_count"] > 1)
+    for key in ("player", "opponent"):
+        totals[key] = hits(move for m in measured for move in m[key])
+    for k in (3, 5):
+        totals[f"fewer_{k}"] = sum(legal < k for legal, _ in decisions)
+    return totals
 
 
 def summary(reports):
@@ -78,25 +95,27 @@ def summary(reports):
 
 
 def summary_from_metrics(decisions: list[tuple[int, dict]]) -> str:
-    results = [metrics for _, metrics in decisions]
+    totals = decision_totals(decisions)
+
+    def fraction(key):
+        hits, count = totals[key]
+        return f"{hits}/{count}" if count else "Unavailable (0)"
+
     lines = []
     for key, label in (("loss", "Mean decision loss"), ("change", "Mean change from game")):
-        values = [row[key] for row in results if row[key] is not None]
+        average, count = totals[key]
         value = "Unavailable"
-        if values:
-            value = f"{mean(values):+.1f} cp" if key == "change" else f"{mean(values):.1f} cp"
-        lines.append(f"{label}   {value}   ({len(values)} measured)")
+        if average is not None:
+            value = f"{average:+.1f} cp" if key == "change" else f"{average:.1f} cp"
+        lines.append(f"{label}   {value}   ({count} measured)")
     for k in (1, 3, 5):
-        short = sum(legal < k for legal, _ in decisions)
-        hits = fraction([row[k] for row in results])
+        short = totals.get(f"fewer_{k}", 0)
         note = f"   ·   {short} with fewer than {k} choices" if short else ""
-        lines.append(f"Top {k}   {hits}{note}")
+        lines.append(f"Top {k}   {fraction(k)}{note}")
     lines.append("Within 30 cp of best (provisional)")
     for key, label in (("player", "Subsequent player moves"), ("opponent", "Opponent replies")):
-        moves = [value for row in results for value in row[key]]
-        lines.append(f"{label}   {fraction(moves)}")
-    first = [row["anticipated"] for row in results]
-    lines.append(f"Anticipated a strong first reply   {fraction(first)}")
+        lines.append(f"{label}   {fraction(key)}")
+    lines.append(f"Anticipated a strong first reply   {fraction('anticipated')}")
     return "\n".join(lines)
 
 
