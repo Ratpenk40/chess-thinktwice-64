@@ -337,7 +337,7 @@ class Training(QWidget):
             if self.strict:
                 self.heading.setText("Strict calculation · Enter moves in SAN. The board stays fixed.")
             elif self.ranked and all(blank(card) for card in candidates):
-                self.begin_recording(self.cards[0], 0, self.current.copy())
+                self.begin_recording(self.cards[0].replies[0], self.current.copy())
         else:
             self.show_summary(status)
         available = self.screen().availableGeometry()
@@ -411,7 +411,7 @@ class Training(QWidget):
             board = self.current.copy()
             for move in node.path:
                 board.push(move)
-            self.begin_recording(node.card, node.row, board, exploring=True)
+            self.begin_recording(node.reply or node.card.add_line(), board, exploring=True)
         self.refresh_tree()
 
     def precompute(self, candidates):
@@ -455,7 +455,7 @@ class Training(QWidget):
         if self.isVisible():
             if self.recording:
                 self.stop_recording()
-                self.begin_recording(card, 0, self.current.copy())
+                self.begin_recording(card.replies[0], self.current.copy())
             self.refresh_tree()
             card.move.setFocus()
             QTimer.singleShot(0, self.editor, lambda: self.editor.ensureWidgetVisible(card.move))
@@ -485,22 +485,22 @@ class Training(QWidget):
             return
         focus = self.focusWidget()
         card = next((item for item in self.cards if item.isAncestorOf(focus)), self.active_card)
-        for row, fields in enumerate(card.lines):
-            if focus in fields or focus is card.records[row]:
-                card.records[row].click()
+        for reply in card.replies:
+            if reply.isAncestorOf(focus):
+                reply.record.click()
                 return
-        if card.records:
-            card.records[0].click()
+        if card.replies:
+            card.replies[0].record.click()
 
-    def record_line(self, line, button):
+    def record_line(self, reply):
         if self.strict:
             return
         if self.recording:
-            previous = self.recording[1]
+            previous = self.recording
             self.stop_recording()
-            if previous is line:
+            if previous is reply:
                 return
-        move = self.sender().move
+        move, line = reply.card.move, reply.moves
         board = self.current.copy()
         try:
             if move.text().strip():
@@ -512,23 +512,16 @@ class Training(QWidget):
         except ValueError as error:
             self.message.setText(str(error))
             return
-        card = self.sender()
-        self.begin_recording(card, card.records.index(button), board)
+        self.begin_recording(reply, board)
 
-    def begin_recording(self, card, row, board, exploring=False):
+    def begin_recording(self, reply, board, exploring=False):
         if self.recording:
-            self.recording[2].setText("Record")
-            self.recording[1].setReadOnly(False)
-            self.recording[1].setStyleSheet("")
-        self.active_card = card
+            self.recording.set_recording(False)
+        self.active_card = reply.card
         self.exploring = exploring
-        move, line, button = card.move, card.lines[row][0], card.records[row]
-        self.recording = move, line, button
+        self.recording = reply
         self.previous_text = []
-        move.setReadOnly(not self.ranked)
-        line.setReadOnly(not self.ranked)
-        button.setText("Done")
-        line.setStyleSheet("border-color: palette(highlight);")
+        reply.set_recording(True)
         self.undo.show()
         self.board.show_position(board)
         self.update_recording()
@@ -546,20 +539,19 @@ class Training(QWidget):
             after = self.current.copy()
             after.push(first)
             row, text = branch_destination(after, tuple(path), card.answer()["lines"])
-            if row == len(card.lines):
-                card.add_line()
-                if row == len(card.lines):
-                    board.pop()
-                    self.board.show_position(board)
-                    return
-            self.begin_recording(card, row, board, exploring=text is None)
+            reply = card.replies[row] if row < len(card.replies) else card.add_line()
+            if reply is None:
+                board.pop()
+                self.board.show_position(board)
+                return
+            self.begin_recording(reply, board, exploring=text is None)
             if text is None:
                 self.refresh_tree()
                 return
-            field = card.lines[row][0]
+            field = reply.moves
         else:
-            move, line, _ = self.recording
-            field = line if move.text().strip() else move
+            move = self.recording.card.move
+            field = self.recording.moves if move.text().strip() else move
             text = field.text()
             text += (" " if text and not text[-1].isspace() else "") + san
         self.previous_text.append((field, field.text()))
@@ -575,8 +567,9 @@ class Training(QWidget):
         self.update_clock(self.thinking_time())
 
     def show_recording_target(self):
-        row = self.active_card.records.index(self.recording[2])
-        number = self.cards.index(self.active_card) + 1
+        card = self.recording.card
+        row = card.replies.index(self.recording)
+        number = self.cards.index(card) + 1
         self.heading.setText(f"●  Recording · Candidate {number}, line {row + 1}")
 
     def undo_move(self):
@@ -592,12 +585,8 @@ class Training(QWidget):
     def stop_recording(self):
         if not self.recording:
             return
-        move, line, button = self.recording
+        self.recording.set_recording(False)
         self.recording = None
-        move.setReadOnly(False)
-        line.setReadOnly(False)
-        button.setText("Record")
-        line.setStyleSheet("")
         self.undo.hide()
         self.heading.setText("Type moves in SAN or click Record to play a line on the board.")
         self.board.show_position(self.current)

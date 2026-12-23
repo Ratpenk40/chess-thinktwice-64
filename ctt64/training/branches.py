@@ -55,13 +55,14 @@ def draw_branches(tree, root, cards, active, position, *, style=None):
         title = "Final decision" if card.final.isChecked() else "Alternative"
         parent = QTreeWidgetItem(tree, [move_text, f"{rank} · {title}"])
         parent.setToolTip(1, card.reason.text())
-        parent.card, parent.path, parent.row = card, moves, 0
+        parent.card, parent.path = card, moves
+        parent.reply = card.replies[0] if card.replies else None
         nodes = {moves: parent}
         if moves:
             after = root.copy()
             after.push(moves[0])
-            for row, (line, note) in enumerate(card.lines):
-                tokens = line.text().split()
+            for number, reply in enumerate(card.replies, 1):
+                tokens = reply.moves.text().split()
                 path = moves
                 board = after.copy()
                 for move in legal_moves(after, tokens):
@@ -69,12 +70,12 @@ def draw_branches(tree, root, cards, active, position, *, style=None):
                     path += (move,)
                     if path not in nodes:
                         node = QTreeWidgetItem(nodes[prefix], [label(board, move), ""])
-                        node.card, node.path, node.row = card, path, row
+                        node.card, node.path, node.reply = card, path, reply
                         nodes[path] = node
                     board.push(move)
                 if tokens:
                     node = nodes[path]
-                    details = f"Reply {row + 1}   {note.text()}"
+                    details = f"Reply {number}   {reply.note.text()}"
                     if len(tokens) >= len(path):
                         details += " · Check notation"
                     node.setText(1, "   ·   ".join(filter(None, (node.text(1), details))))

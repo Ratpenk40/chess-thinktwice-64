@@ -3,7 +3,7 @@
 from PySide6.QtCore import Qt, Signal
 from PySide6.QtGui import QIcon, QPainter, QPixmap
 from PySide6.QtWidgets import (
-    QFrame, QGridLayout, QHBoxLayout, QLabel, QLineEdit, QPushButton, QRadioButton, QVBoxLayout, QWidget,
+    QFrame, QHBoxLayout, QLabel, QLineEdit, QPushButton, QRadioButton, QVBoxLayout, QWidget,
 )
 
 
@@ -19,8 +19,57 @@ def add_button(label):
     return button
 
 
+class Reply(QWidget):
+    def __init__(self, card, moves, comment):
+        super().__init__(card)
+        self.card = card
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(4)
+        buttons = QHBoxLayout()
+        buttons.setSpacing(2)
+        layout.addLayout(buttons)
+        self.label = QLabel()
+        buttons.addWidget(self.label, 1)
+        self.record = QPushButton("Record", objectName="link")
+        self.record.setToolTip("Toggle recording (Ctrl+R) or stop (Esc)")
+        buttons.addWidget(self.record)
+        self.record.setHidden(card.strict)
+        self.record.clicked.connect(lambda: card.record.emit(self))
+        self.rank_controls = []
+        if card.ranked:
+            for arrow, direction, delta in (("↑", "up", -1), ("↓", "down", 1)):
+                button = QPushButton(arrow, objectName="rank")
+                button.setFixedWidth(25)
+                button.clicked.connect(lambda checked, d=delta: card.rank_reply(self, d))
+                self.rank_controls.append((button, direction, delta))
+                buttons.addWidget(button)
+        self.moves = QLineEdit(moves, placeholderText="Reply and continuation")
+        self.note = QLineEdit(comment, placeholderText="Add a comment…", objectName="note")
+        self.moves.textChanged.connect(card.edited)
+        self.moves.textEdited.connect(card.typing)
+        self.note.textChanged.connect(card.edited)
+        layout.addWidget(self.moves)
+        layout.addWidget(self.note)
+
+    def set_recording(self, active):
+        self.card.move.setReadOnly(active and not self.card.ranked)
+        self.moves.setReadOnly(active and not self.card.ranked)
+        self.record.setText("Done" if active else "Record")
+        self.moves.setStyleSheet("border-color: palette(highlight);" if active else "")
+
+    def set_rank(self, number, count):
+        self.label.setText(f"Variation {number}")
+        self.moves.setAccessibleName(f"Variation {number} moves")
+        self.note.setAccessibleName(f"Variation {number} comment")
+        for button, direction, delta in self.rank_controls:
+            button.setAccessibleName(f"Move reply {number} {direction}")
+            button.setToolTip(button.accessibleName())
+            button.setEnabled(1 <= number + delta <= count)
+
+
 class Candidate(QFrame):
-    record = Signal(object, object)
+    record = Signal(object)
     reorder = Signal(int)
     warning = Signal(str)
     edited = Signal()
@@ -67,72 +116,47 @@ class Candidate(QFrame):
         fields.addWidget(self.move)
         fields.addWidget(self.reason)
         layout.addWidget(QFrame(objectName="rule"))
-        self.grid = QGridLayout()
-        self.grid.setVerticalSpacing(4)
-        layout.addLayout(self.grid)
-        self.lines = []
-        self.records = []
-        self.controls = []
+        self.reply_layout = QVBoxLayout()
+        self.reply_layout.setSpacing(4)
+        layout.addLayout(self.reply_layout)
+        self.replies = []
         for line in data.get("lines", [("", "")]):
             self.add_line(*line)
         more = add_button("Add reply")
         more.clicked.connect(lambda: self.add_line())
         layout.addWidget(more, alignment=Qt.AlignLeft)
 
+    @property
+    def lines(self):
+        return [(reply.moves, reply.note) for reply in self.replies]
+
+    @property
+    def records(self):
+        return [reply.record for reply in self.replies]
+
     def add_line(self, moves="", comment=""):
-        if self.ranked and len(self.lines) >= 3:
+        if self.ranked and len(self.replies) >= 3:
             self.warning.emit("Up to 3 continuations per candidate. Edit an existing reply.")
             return
-        line = QLineEdit(moves, placeholderText="Reply and continuation")
-        note = QLineEdit(comment, placeholderText="Add a comment…", objectName="note")
-        line.textChanged.connect(self.edited)
-        line.textEdited.connect(self.typing)
-        note.textChanged.connect(self.edited)
-        record = QPushButton("Record", objectName="link")
-        record.setToolTip("Toggle recording (Ctrl+R) or stop (Esc)")
-        self.records.append(record)
-        controls = QWidget()
-        buttons = QHBoxLayout(controls)
-        buttons.setContentsMargins(0, 0, 0, 0)
-        buttons.setSpacing(2)
-        buttons.addWidget(QLabel(), 1)
-        buttons.addWidget(record)
-        record.setHidden(self.strict)
-        record.clicked.connect(lambda: self.record.emit(line, record))
-        if self.ranked:
-            for arrow, delta in (("↑", -1), ("↓", 1)):
-                button = QPushButton(arrow, objectName="rank")
-                button.setFixedWidth(25)
-                button.clicked.connect(lambda checked, d=delta: self.rank_reply(line, d))
-                buttons.addWidget(button)
-        self.controls.append(controls)
-        self.lines.append((line, note))
-        self.layout_replies()
+        reply = Reply(self, moves, comment)
+        self.replies.append(reply)
+        self.reply_layout.addWidget(reply)
+        self.update_reply_ranks()
         if self.isVisible():
-            line.show()
-            line.setFocus()
+            reply.show()
+            reply.moves.setFocus()
+        return reply
 
-    def rank_reply(self, line, delta):
-        index = next(i for i, row in enumerate(self.lines) if row[0] is line)
-        for items in (self.lines, self.records, self.controls):
-            items.insert(index + delta, items.pop(index))
-        self.layout_replies()
+    def rank_reply(self, reply, delta):
+        index = self.replies.index(reply)
+        self.replies.insert(index + delta, self.replies.pop(index))
+        self.reply_layout.insertWidget(index + delta, reply)
+        self.update_reply_ranks()
         self.edited.emit()
 
-    def layout_replies(self):
-        for i, (line, note) in enumerate(self.lines):
-            line.setAccessibleName(f"Variation {i + 1} moves")
-            note.setAccessibleName(f"Variation {i + 1} comment")
-            controls = self.controls[i]
-            controls.layout().itemAt(0).widget().setText(f"Variation {i + 1}")
-            for row, widget in enumerate((controls, line, note)):
-                self.grid.addWidget(widget, 3 * i + row, 0)
-            if self.ranked:
-                for index, direction in enumerate(("up", "down"), 2):
-                    button = controls.layout().itemAt(index).widget()
-                    button.setAccessibleName(f"Move reply {i + 1} {direction}")
-                    button.setToolTip(button.accessibleName())
-                    button.setEnabled(i > 0 if index == 2 else i < len(self.lines) - 1)
+    def update_reply_ranks(self):
+        for number, reply in enumerate(self.replies, 1):
+            reply.set_rank(number, len(self.replies))
 
     def answer(self):
         return {

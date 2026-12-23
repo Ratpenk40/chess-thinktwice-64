@@ -240,6 +240,25 @@ class VariationTests(unittest.TestCase):
         self.play("d2d4")
         self.assertEqual(self.window.cards[0].move.text(), "d4")
 
+    def test_reordered_reply_keeps_recording_and_comment_on_resume(self):
+        window = self.start()
+        self.play("e2e4")
+        self.play("e7e5")
+        card = window.cards[0]
+        card.lines[0][1].setText("Open game")
+        card.add_line("c5", "Sicilian")
+        next(b for b in card.findChildren(QPushButton) if b.accessibleName() == "Move reply 1 down").click()
+        self.assertIn("line 2", window.heading.text())
+        self.play("g1f3")
+        window.undo.click()
+        self.assertEqual(card.answer()["lines"], [["c5", "Sicilian"], ["e5", "Open game"]])
+        self.play("f1c4")
+        window.close()
+        self.home.resume.click()
+        resumed = self.home.training
+        self.addCleanup(resumed.close)
+        self.assertEqual(resumed.cards[0].answer()["lines"], [["c5", "Sicilian"], ["e5 Bc4", "Open game"]])
+
     def test_reranking_updates_the_recording_destination(self):
         window = self.start()
         self.play("e2e4")
