@@ -96,6 +96,16 @@ def initialize(db: sqlite3.Connection):
         db.execute("ALTER TABLE player_preferences ADD COLUMN strict INTEGER NOT NULL DEFAULT 0")
     if "branches" not in preference_columns:
         db.execute("ALTER TABLE player_preferences ADD COLUMN branches INTEGER NOT NULL DEFAULT 0")
+    if "board_settings" not in preference_columns:
+        # Keep existing boards tied to light/dark mode, including players with games only.
+        legacy = dict(theme="Automatic", pieces="Classic", size=100)
+        with db:
+            db.execute("BEGIN")
+            db.execute("ALTER TABLE player_preferences ADD COLUMN board_settings TEXT")
+            db.execute("""INSERT OR IGNORE INTO player_preferences(player, dark_mode)
+                          SELECT DISTINCT player, 0 FROM games""")
+            db.execute("UPDATE player_preferences SET board_settings=?",
+                       (json.dumps(dict(style=legacy, themes={})),))
     session_columns = {row[1] for row in db.execute("PRAGMA table_info(sessions)")}
     if "paper" not in session_columns:
         db.execute("ALTER TABLE sessions ADD COLUMN paper INTEGER NOT NULL DEFAULT 0")
@@ -145,6 +155,22 @@ def save_preferences(db, player: str, *, dark_mode=None, strict=None, branches=N
             ON CONFLICT(player) DO UPDATE SET dark_mode=coalesce(:dark, dark_mode),
                 strict=coalesce(:strict, strict), branches=coalesce(:branches, branches)
         """, dict(player=player, dark=dark_mode, strict=strict, branches=branches))
+
+
+def board_preferences(db, player: str) -> tuple[dict, dict[str, dict]]:
+    row = db.execute("SELECT board_settings FROM player_preferences WHERE player=?", (player,)).fetchone()
+    if not row or not row[0]:
+        return {}, {}
+    settings = json.loads(row[0])
+    return settings["style"], settings["themes"]
+
+
+def save_board_preferences(db, player: str, style: dict, themes: dict[str, dict]):
+    with db:
+        db.execute("""
+            INSERT INTO player_preferences(player, dark_mode, board_settings) VALUES (?, 0, ?)
+            ON CONFLICT(player) DO UPDATE SET board_settings=excluded.board_settings
+        """, (player, json.dumps(dict(style=style, themes=themes))))
 
 
 def fetch(url: str, key: str) -> list:

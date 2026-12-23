@@ -24,6 +24,7 @@ from ctt64.library.sessions import CATEGORIES, LOCAL_PGN, MODES, PHASES, clock_t
 from ctt64.library.sync import import_pgn, initialize, player_preferences, save_preferences, sync
 from ctt64.training.window import Training
 from .appearance import ASSETS, FullScreenSwitch, ThemeSwitch, apply_theme, board_svg
+from .board_settings import BoardSettings
 from .games import Games
 from .progress import Statistics
 
@@ -468,7 +469,7 @@ class Home(QWidget):
         initialize(sample)
         import_pgn(sample, SAMPLE_PGN, False)
         attempt = start_session(sample, [(1, SAMPLE_PLY)], "Untimed", 0, 0, {"sample": True, "ranked": True})
-        self.training = Training(sample, attempt, sample=True)
+        self.training = Training(sample, attempt, sample=True, board_settings=self.board_settings)
         self.training.full_screen.follow(self.full_screen)
         self.training.closed.connect(sample.close)
         self.training.closed.connect(self.show)
@@ -545,11 +546,14 @@ class Home(QWidget):
 
     def set_theme(self, dark):
         apply_theme(self, dark)
+        self.show_sample_board(self.board_settings.current)
+
+    def show_sample_board(self, style):
         game = chess.pgn.read_game(StringIO(SAMPLE_PGN))
         board = game.board()
         for move in islice(game.mainline_moves(), SAMPLE_PLY):
             board.push(move)
-        self.sample_board.load(board_svg(board, board.turn))
+        self.sample_board.load(board_svg(board, board.turn, style=style))
 
     def change_player(self):
         if self.player.currentText() == self.NEW_PLAYER:
@@ -563,9 +567,13 @@ class Home(QWidget):
             self.last_player = self.name
         self.message.clear()
         preferences = player_preferences(self.db, self.name)
+        self.board_settings = BoardSettings(self.db, self.name)
+        self.board_settings.changed.connect(self.show_sample_board)
         dark = preferences["dark_mode"]
         if not self.styleSheet() or self.dark_mode.isChecked() != dark:
             self.set_theme(dark)
+        else:
+            self.show_sample_board(self.board_settings.current)
         for box, checked in ((self.dark_mode, dark), (self.strict, preferences["strict"])):
             box.blockSignals(True)
             box.setChecked(checked)
@@ -1131,7 +1139,7 @@ class Home(QWidget):
 
     def open_attempt(self, attempt):
         self.pause_preparation()
-        self.training = Training(self.db, attempt)
+        self.training = Training(self.db, attempt, board_settings=self.board_settings)
         self.training.full_screen.follow(self.full_screen)
         self.training.closed.connect(self.return_home)
         self.training.navigate.connect(self.open_attempt)

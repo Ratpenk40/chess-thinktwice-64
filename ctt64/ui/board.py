@@ -3,26 +3,41 @@ from PySide6.QtCore import Qt, Signal
 from PySide6.QtSvgWidgets import QSvgWidget
 from PySide6.QtWidgets import QApplication, QInputDialog
 
-from .appearance import board_svg
+from .appearance import board_svg, piece_svg
 
 
 class MoveBoard(QSvgWidget):
     played = Signal(str)
     error = Signal(str)
 
-    def __init__(self, position):
+    def __init__(self, position, style=None):
         super().__init__()
         self.setFixedSize(440, 440)
         self.original = position
+        self.board_style = style
         self.floating = QSvgWidget(self)
         self.floating.setAttribute(Qt.WA_TransparentForMouseEvents)
         self.show_position(position)
 
-    def show_position(self, board):
+    def show_position(self, board, *, review=False):
         self.position = board
+        self.interactive = board is not self.original and not review
         self.source = None
         self.floating.hide()
-        self.load(board_svg(board, self.original.turn))
+        self.redraw()
+
+    def set_style(self, style):
+        self.board_style = style
+        self.redraw()
+
+    def redraw(self):
+        lastmove = self.position.peek() if self.position.move_stack else None
+        dragging = not self.floating.isHidden()
+        self.load(board_svg(self.position, self.original.turn, style=self.board_style,
+                            lastmove=lastmove, selected=self.source, hide_piece=dragging))
+        if dragging:
+            self.floating.setFixedSize(round(self.cell), round(self.cell))
+            self.floating.load(piece_svg(self.position.piece_at(self.source), self.board_style))
 
     @property
     def cell(self):
@@ -38,7 +53,7 @@ class MoveBoard(QSvgWidget):
             return chess.square(col, 7 - row) if self.original.turn else chess.square(7 - col, row)
 
     def mousePressEvent(self, event):
-        if self.position is self.original or event.button() != Qt.LeftButton:
+        if not self.interactive or event.button() != Qt.LeftButton:
             return
         square = self.square_at(event.position())
         if square is None:
@@ -46,7 +61,7 @@ class MoveBoard(QSvgWidget):
         elif self.position.color_at(square) == self.position.turn:
             self.source = square
             self.pressed = event.position()
-            self.load(board_svg(self.position, self.original.turn, fill={square: "#ebcd55"}))
+            self.redraw()
 
     def mouseMoveEvent(self, event):
         if self.source is None or not event.buttons() & Qt.LeftButton:
@@ -54,12 +69,8 @@ class MoveBoard(QSvgWidget):
         if self.floating.isHidden():
             if (event.position() - self.pressed).manhattanLength() < QApplication.startDragDistance():
                 return
-            preview = self.position.copy(stack=False)
-            piece = preview.remove_piece_at(self.source)
-            self.load(board_svg(preview, self.original.turn))
-            self.floating.setFixedSize(round(self.cell), round(self.cell))
-            self.floating.load(chess.svg.piece(piece).encode())
             self.floating.show()
+            self.redraw()
         self.floating.move(event.position().toPoint() - self.floating.rect().center())
 
     def mouseReleaseEvent(self, event):

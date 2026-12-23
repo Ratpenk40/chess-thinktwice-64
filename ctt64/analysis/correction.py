@@ -10,6 +10,7 @@ from PySide6.QtWidgets import (
 )
 
 from ctt64.ui.appearance import board_svg
+from ctt64.ui.board_style import BoardStyle
 from ctt64.ui.branches import BranchTree
 from .metrics import decision_metrics, score_text
 
@@ -38,8 +39,30 @@ def scrolled_notes(label):
     return area
 
 
+class ReviewBoard(QSvgWidget):
+    """Retain each tab's position and overlays while the board appearance changes."""
+
+    def __init__(self, orientation, settings):
+        super().__init__()
+        self.orientation = orientation
+        self.board_style = settings.current if settings else BoardStyle()
+        if settings is not None:
+            settings.changed.connect(self.redraw)
+
+    def show_position(self, board, *, lastmove=None, arrows=()):
+        self.position = board
+        self.lastmove = lastmove
+        self.arrows = arrows
+        self.redraw(self.board_style)
+
+    def redraw(self, style):
+        self.board_style = style
+        self.load(board_svg(self.position, self.orientation, style=style,
+                            lastmove=self.lastmove, arrows=self.arrows))
+
+
 class Overview(ScrollablePage):
-    def __init__(self, root, answers, ranked):
+    def __init__(self, root, answers, ranked, board_settings):
         super().__init__()
         self.root = root
         self.ranked = ranked
@@ -50,7 +73,7 @@ class Overview(ScrollablePage):
         left.setSpacing(16)
         layout.addLayout(left)
         left.addWidget(QLabel("White to move" if root.turn else "Black to move", objectName="section"))
-        self.board = QSvgWidget()
+        self.board = ReviewBoard(root.turn, board_settings)
         left.addWidget(self.board)
         self.legend = QLabel(wordWrap=True, alignment=Qt.AlignCenter)
         left.addWidget(self.legend)
@@ -118,7 +141,7 @@ class Overview(ScrollablePage):
         elif best:
             headline = f"Stockfish preferred {self.root.san(self.root.parse_uci(best))}."
         self.headline.setText(headline)
-        self.board.load(board_svg(self.root, self.root.turn, arrows=arrows))
+        self.board.show_position(self.root, arrows=arrows)
         self.ranks.clear()
         rows = [(row["move"], row["score"]) for row in choices]
         for move, score in [(best, report["best"]), (report["actual"], report["game_score"])]:
@@ -157,9 +180,8 @@ class Overview(ScrollablePage):
 
 
 class Branches(ScrollablePage):
-    def __init__(self, color, notes):
+    def __init__(self, color, notes, board_settings):
         super().__init__()
-        self.color = color
         self.comments = notes
         layout = QHBoxLayout(self.widget())
         layout.setContentsMargins(24, 20, 24, 16)
@@ -170,7 +192,7 @@ class Branches(ScrollablePage):
         layout.addLayout(left)
         self.position = QLabel(objectName="section")
         left.addWidget(self.position)
-        self.board = QSvgWidget()
+        self.board = ReviewBoard(color, board_settings)
         left.addWidget(self.board)
         self.copy = QToolButton(text="Copy selected FEN")
         self.copy.clicked.connect(lambda: QApplication.clipboard().setText(self.fen))
@@ -268,16 +290,15 @@ class Branches(ScrollablePage):
         self.fen = point["fen"]
         self.position.setText(f"After {point['san']}" if prefix else "Starting position")
         move = chess.Move.from_uci(prefix[-1]) if prefix else None
-        self.board.load(board_svg(chess.Board(self.fen), self.color, lastmove=move))
+        self.board.show_position(chess.Board(self.fen), lastmove=move)
         notes = [f"{name}   ·   {self.comments[name]}" for name in self.sources_by_prefix[prefix]
                  if self.comments.get(name)]
         self.notes.setPlainText("\n".join(notes))
 
 
 class LinkedLines(ScrollablePage):
-    def __init__(self, color, report, notes):
+    def __init__(self, color, report, notes, board_settings):
         super().__init__()
-        self.color = color
         self.notes = notes
         self.paths = report["paths"]
         layout = QVBoxLayout(self.widget())
@@ -306,7 +327,7 @@ class LinkedLines(ScrollablePage):
             copy = QToolButton(text="Copy FEN")
             copy.clicked.connect(lambda _, side=index: QApplication.clipboard().setText(self.fens[side]))
             heading.addWidget(copy)
-            board = QSvgWidget()
+            board = ReviewBoard(color, board_settings)
             self.boards.append(board)
             column.addWidget(board, alignment=Qt.AlignHCenter)
             label = QLabel()
@@ -346,7 +367,7 @@ class LinkedLines(ScrollablePage):
             point = path[index]
             self.fens[i] = point["fen"]
             move = chess.Move.from_uci(point["uci"]) if index else None
-            self.boards[i].load(board_svg(chess.Board(point["fen"]), self.color, lastmove=move))
+            self.boards[i].show_position(chess.Board(point["fen"]), lastmove=move)
             caption = f"{index}/{len(path) - 1}   ·   {point['san']}   ·   {score_text(point['score'])}"
             if index == len(path) - 1:
                 caption += "   ·   End"

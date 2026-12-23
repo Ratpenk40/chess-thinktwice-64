@@ -1,0 +1,130 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" viewBox="0 0 600 200">
+  <defs>
+    <g id="white-pawn" fill="#fff3d4" stroke="#312330" stroke-width="3.2" stroke-linejoin="round" stroke-linecap="round">
+      <circle cx="50" cy="34" r="14" fill="#fff3d4"/>
+      <path d="M39 47 Q46 60 31 73 H69 Q54 60 61 47Z" />
+      <rect x="35" y="46" width="30" height="6" rx="3"/>
+      <path d="M44 25 Q39 29 40 34" fill="none" stroke="#5b4132" stroke-width="2.8"/>
+      <rect x="33" y="70" width="34" height="7" rx="3"/>
+      <path d="M32 77 H68 L73 84 V88 H27 V84 Z" />
+      <path d="M32 83 H68" fill="none" stroke="#5b4132" stroke-width="2.8"/>
+    </g>
+    <g id="white-knight" fill="#fff3d4" stroke="#312330" stroke-width="3.2" stroke-linejoin="round" stroke-linecap="round">
+      <path d="M26 75 C27 64 46 56 46 39 Q42 47 34 49 L23 58 L15 51 L18 44 L25 38 L31 25 L33 12 L43 20 L48 12 L52 20 Q74 20 83 45 L76 43 L84 62 L78 60 L80 75 Z" />
+      <path d="M55 26 Q68 31 70 47 Q71 58 59 65 M45 25 Q34 27 33 35 M20 43 L30 51 M49 40 Q55 48 44 59" fill="none" stroke="#5b4132" stroke-width="2.8"/>
+      <circle cx="36" cy="33" r="2.8" fill="#5b4132"/>
+      <circle cx="22" cy="48" r="1.8" fill="#5b4132"/>
+      <rect x="24" y="70" width="52" height="7" rx="3"/>
+      <path d="M23 77 H77 L82 84 V88 H18 V84 Z" />
+      <path d="M23 83 H77" fill="none" stroke="#5b4132" stroke-width="2.8"/>
+    </g>
+    <g id="white-bishop" fill="#fff3d4" stroke="#312330" stroke-width="3.2" stroke-linejoin="round" stroke-linecap="round">
+      <path d="M38 54 Q41 62 27 74 H73 Q59 62 62 54 Z" />
+      <path d="M50 15 C45 23 19 38 41 53 H59 C81 38 55 23 50 15Z" />
+      <circle cx="50" cy="13" r="5" fill="#fff3d4"/>
+      <path d="M63 29 L48 43 M39 45 Q50 41 61 45" fill="none" stroke="#5b4132" stroke-width="2.8"/>
+      <rect x="34" y="51" width="32" height="6" rx="3"/>
+      <rect x="24" y="70" width="52" height="7" rx="3"/>
+      <path d="M23 77 H77 L82 84 V88 H18 V84 Z" />
+      <path d="M23 83 H77" fill="none" stroke="#5b4132" stroke-width="2.8"/>
+    </g>
+    <g id="white-rook" fill="#fff3d4" stroke="#312330" stroke-width="3.2" stroke-linejoin="round" stroke-linecap="round">
+      <path d="M25 16 H37 V25 H44 V16 H56 V25 H63 V16 H75 V33 L66 41 H34 L25 33Z" />
+      <path d="M34 40 H66 L70 72 H30Z" />
+      <path d="M31 32 H69 M41 49 V62 M59 49 V62" fill="none" stroke="#5b4132" stroke-width="2.8"/>
+      <rect x="31" y="40" width="38" height="6" rx="2"/>
+      <rect x="24" y="70" width="52" height="7" rx="3"/>
+      <path d="M23 77 H77 L82 84 V88 H18 V84 Z" />
+      <path d="M23 83 H77" fill="none" stroke="#5b4132" stroke-width="2.8"/>
+    </g>
+    <g id="white-queen" fill="#fff3d4" stroke="#312330" stroke-width="3.2" stroke-linejoin="round" stroke-linecap="round">
+      <path d="M30 55 L14 27 L35 43 L31 19 L45 39 L50 12 L55 39 L69 19 L65 43 L86 27 L70 55 Q63 63 76 74 H24 Q37 63 30 55Z" />
+      <circle cx="14" cy="27" r="4.1" fill="#fff3d4"/>
+      <circle cx="31" cy="19" r="4.1" fill="#fff3d4"/>
+      <circle cx="50" cy="12" r="4.1" fill="#fff3d4"/>
+      <circle cx="69" cy="19" r="4.1" fill="#fff3d4"/>
+      <circle cx="86" cy="27" r="4.1" fill="#fff3d4"/>
+      <path d="M27 49 Q50 41 73 49 M32 56 Q50 49 68 56 M35 62 Q50 57 65 62" fill="none" stroke="#5b4132" stroke-width="2.8"/>
+      <rect x="24" y="70" width="52" height="7" rx="3"/>
+      <path d="M23 77 H77 L82 84 V88 H18 V84 Z" />
+      <path d="M23 83 H77" fill="none" stroke="#5b4132" stroke-width="2.8"/>
+    </g>
+    <g id="white-king" fill="#fff3d4" stroke="#312330" stroke-width="3.2" stroke-linejoin="round" stroke-linecap="round">
+      <path d="M50 7 V25 M42 15 H58" fill="none" stroke="#312330" stroke-width="5"/>
+      <path d="M26 74 L31 55 C6 29 32 20 45 34 Q42 28 50 23 Q58 28 55 34 C68 20 94 29 69 55 L74 74 Z" />
+      <path d="M30 54 Q50 44 70 54 M33 61 Q50 53 67 61 M50 46 V33 M36 46 Q25 35 34 34 M64 46 Q75 35 66 34" fill="none" stroke="#5b4132" stroke-width="2.8"/>
+      <rect x="24" y="70" width="52" height="7" rx="3"/>
+      <path d="M23 77 H77 L82 84 V88 H18 V84 Z" />
+      <path d="M23 83 H77" fill="none" stroke="#5b4132" stroke-width="2.8"/>
+    </g>
+    <g id="black-pawn" fill="#302834" stroke="#16131e" stroke-width="3.2" stroke-linejoin="round" stroke-linecap="round">
+      <circle cx="50" cy="34" r="14" fill="#302834"/>
+      <path d="M39 47 Q46 60 31 73 H69 Q54 60 61 47Z" />
+      <rect x="35" y="46" width="30" height="6" rx="3"/>
+      <path d="M44 25 Q39 29 40 34" fill="none" stroke="#dfbd88" stroke-width="2.8"/>
+      <rect x="33" y="70" width="34" height="7" rx="3"/>
+      <path d="M32 77 H68 L73 84 V88 H27 V84 Z" />
+      <path d="M32 83 H68" fill="none" stroke="#dfbd88" stroke-width="2.8"/>
+    </g>
+    <g id="black-knight" fill="#302834" stroke="#16131e" stroke-width="3.2" stroke-linejoin="round" stroke-linecap="round">
+      <path d="M26 75 C27 64 46 56 46 39 Q42 47 34 49 L23 58 L15 51 L18 44 L25 38 L31 25 L33 12 L43 20 L48 12 L52 20 Q74 20 83 45 L76 43 L84 62 L78 60 L80 75 Z" />
+      <path d="M55 26 Q68 31 70 47 Q71 58 59 65 M45 25 Q34 27 33 35 M20 43 L30 51 M49 40 Q55 48 44 59" fill="none" stroke="#dfbd88" stroke-width="2.8"/>
+      <circle cx="36" cy="33" r="2.8" fill="#dfbd88"/>
+      <circle cx="22" cy="48" r="1.8" fill="#dfbd88"/>
+      <rect x="24" y="70" width="52" height="7" rx="3"/>
+      <path d="M23 77 H77 L82 84 V88 H18 V84 Z" />
+      <path d="M23 83 H77" fill="none" stroke="#dfbd88" stroke-width="2.8"/>
+    </g>
+    <g id="black-bishop" fill="#302834" stroke="#16131e" stroke-width="3.2" stroke-linejoin="round" stroke-linecap="round">
+      <path d="M38 54 Q41 62 27 74 H73 Q59 62 62 54 Z" />
+      <path d="M50 15 C45 23 19 38 41 53 H59 C81 38 55 23 50 15Z" />
+      <circle cx="50" cy="13" r="5" fill="#302834"/>
+      <path d="M63 29 L48 43 M39 45 Q50 41 61 45" fill="none" stroke="#dfbd88" stroke-width="2.8"/>
+      <rect x="34" y="51" width="32" height="6" rx="3"/>
+      <rect x="24" y="70" width="52" height="7" rx="3"/>
+      <path d="M23 77 H77 L82 84 V88 H18 V84 Z" />
+      <path d="M23 83 H77" fill="none" stroke="#dfbd88" stroke-width="2.8"/>
+    </g>
+    <g id="black-rook" fill="#302834" stroke="#16131e" stroke-width="3.2" stroke-linejoin="round" stroke-linecap="round">
+      <path d="M25 16 H37 V25 H44 V16 H56 V25 H63 V16 H75 V33 L66 41 H34 L25 33Z" />
+      <path d="M34 40 H66 L70 72 H30Z" />
+      <path d="M31 32 H69 M41 49 V62 M59 49 V62" fill="none" stroke="#dfbd88" stroke-width="2.8"/>
+      <rect x="31" y="40" width="38" height="6" rx="2"/>
+      <rect x="24" y="70" width="52" height="7" rx="3"/>
+      <path d="M23 77 H77 L82 84 V88 H18 V84 Z" />
+      <path d="M23 83 H77" fill="none" stroke="#dfbd88" stroke-width="2.8"/>
+    </g>
+    <g id="black-queen" fill="#302834" stroke="#16131e" stroke-width="3.2" stroke-linejoin="round" stroke-linecap="round">
+      <path d="M30 55 L14 27 L35 43 L31 19 L45 39 L50 12 L55 39 L69 19 L65 43 L86 27 L70 55 Q63 63 76 74 H24 Q37 63 30 55Z" />
+      <circle cx="14" cy="27" r="4.1" fill="#302834"/>
+      <circle cx="31" cy="19" r="4.1" fill="#302834"/>
+      <circle cx="50" cy="12" r="4.1" fill="#302834"/>
+      <circle cx="69" cy="19" r="4.1" fill="#302834"/>
+      <circle cx="86" cy="27" r="4.1" fill="#302834"/>
+      <path d="M27 49 Q50 41 73 49 M32 56 Q50 49 68 56 M35 62 Q50 57 65 62" fill="none" stroke="#dfbd88" stroke-width="2.8"/>
+      <rect x="24" y="70" width="52" height="7" rx="3"/>
+      <path d="M23 77 H77 L82 84 V88 H18 V84 Z" />
+      <path d="M23 83 H77" fill="none" stroke="#dfbd88" stroke-width="2.8"/>
+    </g>
+    <g id="black-king" fill="#302834" stroke="#16131e" stroke-width="3.2" stroke-linejoin="round" stroke-linecap="round">
+      <path d="M50 7 V25 M42 15 H58" fill="none" stroke="#16131e" stroke-width="5"/>
+      <path d="M26 74 L31 55 C6 29 32 20 45 34 Q42 28 50 23 Q58 28 55 34 C68 20 94 29 69 55 L74 74 Z" />
+      <path d="M30 54 Q50 44 70 54 M33 61 Q50 53 67 61 M50 46 V33 M36 46 Q25 35 34 34 M64 46 Q75 35 66 34" fill="none" stroke="#dfbd88" stroke-width="2.8"/>
+      <rect x="24" y="70" width="52" height="7" rx="3"/>
+      <path d="M23 77 H77 L82 84 V88 H18 V84 Z" />
+      <path d="M23 83 H77" fill="none" stroke="#dfbd88" stroke-width="2.8"/>
+    </g>
+  </defs>
+  <use xlink:href="#white-pawn" transform="translate(0 0)"/>
+  <use xlink:href="#white-knight" transform="translate(100 0)"/>
+  <use xlink:href="#white-bishop" transform="translate(200 0)"/>
+  <use xlink:href="#white-rook" transform="translate(300 0)"/>
+  <use xlink:href="#white-queen" transform="translate(400 0)"/>
+  <use xlink:href="#white-king" transform="translate(500 0)"/>
+  <use xlink:href="#black-pawn" transform="translate(0 100)"/>
+  <use xlink:href="#black-knight" transform="translate(100 100)"/>
+  <use xlink:href="#black-bishop" transform="translate(200 100)"/>
+  <use xlink:href="#black-rook" transform="translate(300 100)"/>
+  <use xlink:href="#black-queen" transform="translate(400 100)"/>
+  <use xlink:href="#black-king" transform="translate(500 100)"/>
+</svg>

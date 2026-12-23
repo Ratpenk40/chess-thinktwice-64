@@ -20,7 +20,8 @@ from ctt64.analysis.metrics import session_time_text, time_text
 from ctt64.analysis.review import compare, game_flag
 from ctt64.library.sessions import clock_text, encounter_text, position_key
 from ctt64.library.sync import player_preferences, save_preferences
-from ctt64.ui.appearance import COMBO_STYLE, FullScreenSwitch, board_svg
+from ctt64.ui.appearance import COMBO_STYLE, FullScreenSwitch
+from ctt64.ui.board_settings import BoardSettings, palette_button
 from ctt64.ui.board import MoveBoard
 from ctt64.ui.branches import BranchTree
 from .branches import branch_destination, draw_branches
@@ -37,7 +38,7 @@ class Training(QWidget):
     navigate = Signal(int)
     practice_again = Signal()
 
-    def __init__(self, db, attempt, *, sample=False):
+    def __init__(self, db, attempt, *, sample=False, board_settings=None):
         super().__init__()
         self.sample = sample
         self.db = db
@@ -142,7 +143,10 @@ class Training(QWidget):
         matchup = QLabel(game_heading(db, attempt))
         matchup.setWordWrap(True)
         left.addWidget(matchup)
-        self.board = MoveBoard(self.current)
+        self.board_settings = board_settings or BoardSettings(db, self.player)
+        self.board = MoveBoard(self.current, self.board_settings.current)
+        self.board_settings.changed.connect(self.board.set_style)
+        self.board_settings.changed.connect(self.refresh_tree)
         self.board.played.connect(self.record_move)
         self.recording = None
         left.addWidget(self.board, alignment=Qt.AlignHCenter)
@@ -156,6 +160,7 @@ class Training(QWidget):
         self.undo.clicked.connect(self.undo_move)
         self.undo.hide()
         info.addWidget(self.undo)
+        info.addWidget(palette_button(self.board_settings, self))
         self.history = QComboBox()
         self.history.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
         for count in range(4):
@@ -395,7 +400,8 @@ class Training(QWidget):
         for card in self.cards:
             card.setVisible(not self.branches.isChecked() or card is self.active_card)
         if self.branches.isChecked():
-            draw_branches(self.tree, self.current, self.cards, self.active_card, self.board.position)
+            draw_branches(self.tree, self.current, self.cards, self.active_card, self.board.position,
+                          style=self.board.board_style)
 
     def visit_branch(self, node, column):
         if self.recording:
@@ -788,7 +794,7 @@ class Training(QWidget):
             self.displayed = game.board()
             for move in moves[:ply]:
                 self.displayed.push(move)
-            self.board.load(board_svg(self.displayed, self.current.turn))
+            self.board.show_position(self.displayed, review=True)
             self.side = "White" if self.displayed.turn else "Black"
             self.update_clock(self.elapsed)
 

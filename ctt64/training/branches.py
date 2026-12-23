@@ -42,7 +42,7 @@ def branch_destination(after, path, lines):
     return available, " ".join(tokens)
 
 
-def draw_branches(tree, root, cards, active, position):
+def draw_branches(tree, root, cards, active, position, *, style=None):
     def label(board, move):
         dots = "." if board.turn else "..."
         return f"{board.fullmove_number}{dots}  {board.san(move)}"
@@ -83,7 +83,7 @@ def draw_branches(tree, root, cards, active, position):
             selected = nodes.get(current, parent)
             if current and current in nodes and not card.strict and not selected.childCount():
                 preview = QPixmap()
-                preview.loadFromData(board_svg(position, root.turn, lastmove=current[-1]))
+                preview.loadFromData(board_svg(position, root.turn, style=style, lastmove=current[-1]))
                 selected.setIcon(0, QIcon(preview))
             for node in nodes.values():
                 node.setExpanded(True)

@@ -8,7 +8,6 @@ import time
 import chess.pgn
 from PySide6.QtCore import QStandardPaths, Qt
 from PySide6.QtGui import QShortcut
-from PySide6.QtSvgWidgets import QSvgWidget
 from PySide6.QtWidgets import (
     QAbstractItemView, QApplication, QBoxLayout, QCheckBox, QComboBox, QDialog, QGridLayout, QHBoxLayout, QLabel,
     QMessageBox, QPushButton, QSizePolicy, QTableWidget, QTableWidgetItem, QTabWidget, QToolButton, QVBoxLayout,
@@ -16,8 +15,9 @@ from PySide6.QtWidgets import (
 
 from ctt64.library.sessions import set_games_excluded
 from ctt64.training.decision import load
-from ctt64.ui.appearance import COMBO_STYLE, FullScreenSwitch, board_svg
-from .correction import Branches, LinkedLines, Overview, ScrollablePage, scrolled_notes
+from ctt64.ui.appearance import COMBO_STYLE, FullScreenSwitch
+from ctt64.ui.board_settings import BoardSettings, palette_button
+from .correction import Branches, LinkedLines, Overview, ReviewBoard, ScrollablePage, scrolled_notes
 from .engine import comparison_preview, saved_comparison
 from .metrics import decision_metrics, numeric, score_text, session_time_text, summary_from_metrics, time_text
 from .screen import review_options, review_preset, run_engine
@@ -177,14 +177,16 @@ def compare(parent, db, attempt):
     if status not in ("submitted", "skipped"):
         return
     reviewable = db.execute("""
-        SELECT game_id, ply, settings FROM sessions JOIN attempts ON session_id=sessions.id
+        SELECT game_id, ply, settings, player FROM sessions JOIN attempts ON session_id=sessions.id
+        JOIN games ON games.id=game_id
         WHERE attempts.id=? AND (delayed=0 OR NOT EXISTS (
             SELECT 1 FROM attempts AS other WHERE other.session_id=sessions.id AND other.status='draft'
         ))
     """, (attempt,)).fetchone()
     if not reviewable:
         return
-    game_id, ply, settings = reviewable
+    game_id, ply, settings, player = reviewable
+    board_settings = parent.board_settings if parent is not None else BoardSettings(db, player)
     target = game_id, ply
     ranked = json.loads(settings or "{}").get("ranked", False)
     alternate = None
@@ -223,7 +225,8 @@ def compare(parent, db, attempt):
         exclude_game = game_flag(db, game_id)
         if parent is not None:
             exclude_game.toggled.connect(parent.exclude_game.setChecked)
-        dialog = Comparison(parent, config, report, candidates, ranked=ranked, exclude_game=exclude_game)
+        dialog = Comparison(parent, config, report, candidates, ranked=ranked, exclude_game=exclude_game,
+                            board_settings=board_settings)
         dialog.views.setCurrentIndex(tab)
         dialog.engine_settings.clicked.connect(change_engine)
         if alternate:
@@ -240,7 +243,7 @@ class Comparison(QDialog):
     Retry = 2
     Reanalyse = 3
 
-    def __init__(self, parent, config, report, candidates, *, ranked=False, exclude_game=None):
+    def __init__(self, parent, config, report, candidates, *, ranked=False, exclude_game=None, board_settings=None):
         super().__init__(parent)
         os.environ.setdefault("MPLCONFIGDIR", QStandardPaths.writableLocation(QStandardPaths.CacheLocation))
         from matplotlib.backends.backend_qtagg import FigureCanvasQTAgg
@@ -265,6 +268,8 @@ class Comparison(QDialog):
         engine_bar = QHBoxLayout()
         engine_bar.setContentsMargins(16, 5, 16, 3)
         layout.addLayout(engine_bar)
+        if board_settings is not None:
+            engine_bar.addWidget(palette_button(board_settings, self))
         self.engine_summary = QLabel(review_summary(config, self.color), objectName="muted",
                                      wordWrap=True, textFormat=Qt.PlainText)
         engine_bar.addWidget(self.engine_summary, 1)
@@ -320,7 +325,7 @@ class Comparison(QDialog):
             QHeaderView::section { padding: 9px 2px; border: none; border-bottom: 1px solid palette(mid);
                                    background: palette(base); color: palette(placeholder-text); font-size: 12px; }
         """)
-        self.overview = Overview(self.root, candidates, ranked)
+        self.overview = Overview(self.root, candidates, ranked, board_settings)
         self.overview.refresh(report)
         self.views.addTab(self.overview, "Overview")
         details = ScrollablePage()
@@ -347,10 +352,10 @@ class Comparison(QDialog):
                 note = notes[index] if notes else ""
                 self.entries.append((choice_index, name, note))
                 comments[name] = " · ".join(part for part in (candidate["reason"], note) if part)
-        self.branches = Branches(self.color, comments)
+        self.branches = Branches(self.color, comments, board_settings)
         self.branches.refresh(report)
         self.views.insertTab(1, self.branches, "Branches")
-        self.linked = LinkedLines(self.color, report, comments)
+        self.linked = LinkedLines(self.color, report, comments, board_settings)
         self.views.insertTab(2, self.linked, "Compare")
         for i in range(self.views.count()):
             key = f"Ctrl+{i + 1}"
@@ -363,7 +368,7 @@ class Comparison(QDialog):
         notes = scrolled_notes(self.detail)
         notes.setFixedHeight(notes.minimumHeight())
         plots.addWidget(notes)
-        self.board = QSvgWidget()
+        self.board = ReviewBoard(self.color, board_settings)
         left.addWidget(self.board, alignment=Qt.AlignHCenter)
         controls = QHBoxLayout()
         left.addLayout(controls)
@@ -690,7 +695,7 @@ class Comparison(QDialog):
         self.next.setEnabled(ply < length)
         end = " · End" if ply == length and length else ""
         self.location.setText(f"{name}   {ply}/{length}{end}")
-        self.board.load(board_svg(chess.Board(fen), self.color, lastmove=move))
+        self.board.show_position(chess.Board(fen), lastmove=move)
         self.mark_selection()
 
     def mark_selection(self):

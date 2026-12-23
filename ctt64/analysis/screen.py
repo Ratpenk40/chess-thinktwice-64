@@ -192,13 +192,17 @@ class Screen(QDialog):
     def __init__(self, home):
         super().__init__(home)
         self.home = home
-        self.setWindowTitle("Stockfish and selection")
+        self.setWindowTitle("Settings")
         outer = QVBoxLayout(self)
         self.tabs = QTabWidget()
         outer.addWidget(self.tabs)
         engine, selection = ScrollablePage(), ScrollablePage()
         self.tabs.addTab(engine, "Stockfish")
         self.tabs.addTab(selection, "Position selection")
+        appearance = ScrollablePage()
+        self.appearance = home.board_settings.editor()
+        appearance.setWidget(self.appearance)
+        self.tabs.addTab(appearance, "Appearance")
         self.resize(620, min(640, home.screen().availableGeometry().height() - 70))
         layout = QVBoxLayout(engine.widget())
         form = QFormLayout()
@@ -241,6 +245,7 @@ class Screen(QDialog):
         layout.addWidget(QLabel("Screening uses the current player, date, opening, phase and review filters."))
         self.status = QLabel(wordWrap=True)
         outer.addWidget(self.status)
+        self.tabs.currentChanged.connect(lambda: self.status.setHidden(self.tabs.currentWidget() is appearance))
         layout = QVBoxLayout(selection.widget())
         layout.addWidget(QLabel("Stratified selection and evaluation limits require screened positions."))
         self.strategy = QComboBox()
@@ -308,6 +313,8 @@ class Screen(QDialog):
             self.install_status.setText("Stockfish is ready. Choose OK to save your settings.")
 
     def done(self, result):
+        if result == QDialog.Rejected:
+            self.home.board_settings.changed.emit(self.home.board_settings.current)
         if self.installer and self.installer.isRunning():
             self.installer.finished.disconnect(self.installed)
             self.installer.requestInterruption()
@@ -371,6 +378,8 @@ class Screen(QDialog):
         if self.strategy.currentIndex() and not any(weights.values()):
             self.tabs.setCurrentIndex(1)
             self.status.setText("Set at least one positive weight.")
+            return
+        if not self.home.board_settings.save(self.appearance):
             return
         self.save_engine()
         self.home.bounds = (low, high) if self.range.isChecked() else None

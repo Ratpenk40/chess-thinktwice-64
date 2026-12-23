@@ -30,4 +30,4 @@ Resume drafts on **Home** or search **History** with `Ctrl+F`. Open **Statistics
 
 Open **Games** (`Ctrl+5`) to search, exclude or restore games. You can also tick **Exclude game** during review. Your drafts and history stay intact.
 
-Switch players in the **Player** dropdown. Light mode is the default. The app remembers **Dark mode** per player and **Full screen** (`F11`) across Home, training and Stockfish review. Games and answers stay on your computer. [Keyboard shortcuts](doc/UX.md#keyboard-shortcuts)
+Switch players in the **Player** dropdown. Choose board colors and pieces in **Settings → Appearance** or use the palette button during training and Stockfish review. Each player has their own saved themes and **Dark mode** preference. **Full screen** (`F11`) applies across the app. Games and answers stay on your computer. [Keyboard shortcuts](doc/UX.md#keyboard-shortcuts)

@@ -6,7 +6,11 @@ The player should be able to start thinking about chess before learning how to c
 
 Keep the active player visible in the sidebar. Offer Home, New session, History, Statistics and Settings outside training. Clearing the Player field opens the saved collections. Offer **+ New player** in that list and below the field. Save the Chess.com username locally when the player clicks **Add player**. Return to Home and let the player choose Sync. Update drafts, history, progress and preferences together. Keep local PGN and demo collections distinct from online accounts.
 
-Default to light surfaces and a cool board on first launch and for new players. Remember each player’s choice. Dark mode uses a charcoal surface and a warm board. Keep the transparent CTT64 logo on the sidebar. Use muted cyan and violet accents for selection and focus. Provide a light/dark switch. Pair color with labels, visible focus, selection marks and keyboard access. Hide the sidebar during calculation. There is no separate focus mode.
+Start in light mode and remember each player’s light/dark switch. Dark mode uses charcoal surfaces. Keep the transparent CTT64 logo on the sidebar. Use muted cyan and violet accents for selection and focus. Pair color with labels, visible focus, selection marks and keyboard access. Hide the sidebar during calculation. There is no separate focus mode.
+
+Open **Settings → Appearance** or the palette button during training and Stockfish review. Preview changes live without interrupting the clock, recording or the displayed line. **OK** saves the changes and **Cancel** restores the previous board. Allow players to save several named themes and confirm before replacing or deleting one.
+
+Pair any of Classic, Walnut, Ocean, Tournament, Slate, Forest, Midnight and CTT64 with Classic, Minimal, Carved or Pixel pieces at 75–100% size. **Automatic** switches between Ocean in light mode and Tournament in dark mode. Reset to Ocean and Minimal at 95%, with inside coordinates, last move and selection highlights on. Under **Advanced appearance**, offer custom square and highlight colors, outside or hidden coordinates, a border and optional legal move markers. Show markers only when selecting a piece during interactive recording, including exams. Strict calculation keeps the board read-only.
 
 Remember **Full screen** across launches and apply it to Home, training and Stockfish review. Keep a visible way to leave each screen. Ensure the selected item in a dropdown is readable in both themes.
 

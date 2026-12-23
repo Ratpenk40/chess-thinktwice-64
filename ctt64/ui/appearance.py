@@ -1,11 +1,15 @@
 """Window and on-screen chessboard colors. Printed worksheets keep their own palette."""
 
+from functools import lru_cache
 from pathlib import Path
+from xml.dom import minidom
 
 import chess.svg
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QColor, QIcon, QPainter, QPalette, QPixmap, QShortcut
 from PySide6.QtWidgets import QApplication, QCheckBox, QPushButton, QWidget
+
+from .board_style import BoardStyle, colors
 
 
 ASSETS = Path(__file__).resolve().parents[2] / "assets"
@@ -121,24 +125,84 @@ def apply_theme(home: QWidget, dark: bool):
     """)
 
 
-def board_svg(board: chess.Board, orientation: chess.Color, *, lastmove=None, fill=None, arrows=()) -> bytes:
-    dark = QApplication.palette().window().color().lightness() < 128
-    colors = {
-        "square light": "#f2d7b0" if dark else "#ebf0f4",
-        "square dark": "#b77c51" if dark else "#8aabc2",
-        "square light lastmove": "#e6d693" if dark else "#c4e1da",
-        "square dark lastmove": "#a9ad61" if dark else "#68aaac",
-    }
-    svg = chess.svg.board(board, orientation=orientation, colors=colors, coordinates=False,
-                          lastmove=lastmove, fill=fill or {}, arrows=arrows)
-    # Place coordinates inside the squares so the whole board stays playable.
+@lru_cache(maxsize=4)
+def piece_shapes(name):
+    if name == "Classic":
+        nodes = [minidom.parseString(chess.svg.piece(chess.Piece(kind, side))).documentElement.firstChild
+                 for side in chess.COLORS for kind in chess.PIECE_TYPES]
+    else:
+        sprite = minidom.parse(str(ASSETS / "pieces" / f"{name.lower()}.svg"))
+        nodes = sprite.getElementsByTagName("g")
+    shapes = {}
+    for node in nodes:
+        key = node.getAttribute("id")
+        node.removeAttribute("id")
+        shapes[key] = node.toxml()
+    return shapes
+
+
+@lru_cache(maxsize=104)
+def piece_definitions(name, size):
+    # Match python-chess's square units and piece IDs so its arrows stay above the pieces.
     cell = chess.svg.SQUARE_SIZE
-    ink = ("#885333" if dark else "#42637e", "#ffffff")
+    inset = cell * (100 - size) / 200
+    scale = (cell - 2 * inset) / (cell if name == "Classic" else 100)
+    return {key: f'<g id="{key}" transform="translate({inset} {inset}) scale({scale})">{body}</g>'
+            for key, body in piece_shapes(name).items()}
+
+
+def piece_svg(piece, style=None):
+    style = style or BoardStyle(pieces="Classic", size=100)
+    key = f"{chess.COLOR_NAMES[piece.color]}-{chess.PIECE_NAMES[piece.piece_type]}"
+    body = piece_definitions(style.pieces, style.size)[key]
+    return f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 45 45">{body}</svg>'.encode()
+
+
+def board_svg(board: chess.Board, orientation: chess.Color, *, style=None, lastmove=None,
+              selected=None, hide_piece=False, fill=None, arrows=()) -> bytes:
+    style = style or BoardStyle(theme="Automatic", pieces="Classic", size=100)
+    light, dark, last_light, last_dark, label_color = colors(style)
+    palette = {"square light": light, "square dark": dark, "square light lastmove": last_light,
+               "square dark lastmove": last_dark, "margin": "#17263c"}
+    if selected is not None and style.selection:
+        fill = {selected: style.selected}
+    shown = board
+    if hide_piece and selected is not None:
+        shown = board.copy(stack=False)
+        shown.remove_piece_at(selected)
+    svg = chess.svg.board(shown, orientation=orientation, colors=palette, coordinates=False,
+                          lastmove=lastmove if style.last_move else None, fill=fill or {}, arrows=arrows)
+    if shown.occupied and (style.pieces != "Classic" or style.size != 100):
+        definitions = piece_definitions(style.pieces, style.size)
+        svg = svg.partition("<defs>")[0] + "<defs>" + "".join(definitions.values()) + svg[svg.index("</defs>"):]
+    cell = chess.svg.SQUARE_SIZE
+    outside = style.coordinates == "Outside"
+    margin = (15 if outside else 0) + (4 if style.border else 0)
+    if margin:
+        size = 8 * cell + 2 * margin
+        frame = f'<rect x="{-margin}" y="{-margin}" width="{size}" height="{size}" fill="#17263c"/>'
+        svg = svg.replace(f'viewBox="0 0 {8 * cell} {8 * cell}">',
+                          f'viewBox="{-margin} {-margin} {size} {size}">{frame}', 1)
+    ink = (label_color, "#192638" if style.dark and QColor(dark).lightness() > 160 else "#ffffff")
     labels = []
-    for i in range(8):
-        file = chess.FILE_NAMES[i if orientation else 7 - i]
-        rank = chess.RANK_NAMES[7 - i if orientation else i]
-        labels.append(f'<text x="1.5" y="{i * cell + 7}" fill="{ink[i % 2]}">{rank}</text>')
-        labels.append(f'<text x="{(i + 1) * cell - 6}" y="{8 * cell - 2}" fill="{ink[1 - i % 2]}">{file}</text>')
-    return (svg.removesuffix("</svg>") + '<g font-family="Segoe UI" font-size="7" font-weight="bold">'
+    if style.legal_moves and selected is not None:
+        targets = {move.to_square: board.is_capture(move)
+                   for move in board.generate_legal_moves(from_mask=chess.BB_SQUARES[selected])}
+        for target, capture in targets.items():
+            col, row = chess.square_file(target), chess.square_rank(target)
+            x = (col + .5 if orientation else 7.5 - col) * cell
+            y = (7.5 - row if orientation else row + .5) * cell
+            mark = 'r="20" stroke="#075655" stroke-width="3" fill="none"' if capture else 'r="6" fill="#075655"'
+            labels.append(f'<circle data-square="{chess.square_name(target)}" cx="{x}" cy="{y}" {mark} opacity=".7"/>')
+    if style.coordinates != "Hidden":
+        for i in range(8):
+            file = chess.FILE_NAMES[i if orientation else 7 - i]
+            rank = chess.RANK_NAMES[7 - i if orientation else i]
+            if outside:
+                labels.append(f'<text x="-10" y="{i * cell + 26}" fill="#ffffff">{rank}</text>')
+                labels.append(f'<text x="{i * cell + 20}" y="{8 * cell + 11}" fill="#ffffff">{file}</text>')
+            else:
+                labels.append(f'<text x="1.5" y="{i * cell + 7}" fill="{ink[i % 2]}">{rank}</text>')
+                labels.append(f'<text x="{(i + 1) * cell - 6}" y="{8 * cell - 2}" fill="{ink[1 - i % 2]}">{file}</text>')
+    return (svg.removesuffix("</svg>") + f'<g font-family="Segoe UI" font-size="{9 if outside else 7}" font-weight="bold">'
             + "".join(labels) + "</g></svg>").encode()
