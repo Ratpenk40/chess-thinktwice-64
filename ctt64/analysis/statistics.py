@@ -52,6 +52,8 @@ def engine_label(profile: str) -> str:
                       ("lines", "lines "), ("threads", "threads "), ("hash", "hash MiB ")):
         if key in config:
             labels.append(f"{unit}{config[key]}")
+    if config.get("max_seconds"):
+        labels.append(f"max {config['max_seconds']} s per search")
     return " · ".join(labels)
 
 

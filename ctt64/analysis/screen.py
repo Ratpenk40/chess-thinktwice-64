@@ -3,7 +3,7 @@ import random
 import time
 from pathlib import Path
 
-from PySide6.QtCore import QCoreApplication, QStandardPaths, QTimer
+from PySide6.QtCore import QCoreApplication, QSignalBlocker, QStandardPaths, QTimer
 from PySide6.QtWidgets import (
     QCheckBox, QComboBox, QDialog, QDialogButtonBox, QDoubleSpinBox, QFileDialog,
     QFormLayout, QHBoxLayout, QLabel, QLineEdit, QMessageBox, QPushButton, QSpinBox, QTabWidget,
@@ -17,10 +17,94 @@ from .install import InstallThread
 from .metrics import numeric
 
 DEFAULT_BOUNDS = (-300, 300)  # Centipawns
+REVIEW_PRESETS = {
+    "Fast": dict(correction=10, continuation=8, lines=3, max_seconds=1),
+    "Standard": dict(correction=14, continuation=11, lines=5, max_seconds=0),
+    "Deep": dict(correction=18, continuation=14, lines=5, max_seconds=0),
+}
 
 
-def run_engine(parent, db, targets, attempt=None, deadline=None):
+def review_preset(settings):
+    for name, limits in REVIEW_PRESETS.items():
+        if all(settings.get(key, 0) == value for key, value in limits.items()):
+            return name
+    return "Custom"
+
+
+def review_fields(form, settings):
+    preset = QComboBox(accessibleName="Review preset")
+    preset.addItems([*REVIEW_PRESETS, "Custom"])
+    preset.setCurrentText(review_preset(settings))
+    form.addRow("Review preset", preset)
+    fields = {}
+    for key, label, maximum in [
+        ("correction", "Decision depth", 128), ("continuation", "Continuation depth", 128),
+        ("max_seconds", "Max time per search", 3600), ("lines", "Correction lines", 5),
+        ("threads", "Threads", 1024), ("hash", "Hash (MiB)", 1048576),
+    ]:
+        field = QSpinBox(accessibleName=label)
+        field.setRange(0 if key == "max_seconds" else 1, maximum)
+        if key == "max_seconds":
+            field.setSpecialValueText("No time limit")
+            field.setSuffix(" s")
+            field.setToolTip("Each search stops at its depth or time limit. A review uses multiple searches.")
+        field.setValue(settings.get(key, 0))
+        fields[key] = field
+        form.addRow(label, field)
+
+    def apply_preset(name):
+        for key, value in REVIEW_PRESETS.get(name, {}).items():
+            fields[key].setValue(value)
+
+    def match_preset():
+        with QSignalBlocker(preset):
+            preset.setCurrentText(review_preset({key: box.value() for key, box in fields.items()}))
+
+    preset.currentTextChanged.connect(apply_preset)
+    for key in REVIEW_PRESETS["Standard"]:
+        fields[key].valueChanged.connect(match_preset)
+    return preset, fields
+
+
+def review_options(parent, db, config):
     settings = options(db)
+    if config:
+        # A reopened review can predate the current engine defaults.
+        settings["correction"] = config.get("depth", settings["correction"])
+        settings["continuation"] = config.get("continuation", settings["correction"])
+        settings["max_seconds"] = config.get("max_seconds", 0)
+        for key in ("threads", "hash", "lines"):
+            if key in config:
+                settings[key] = config[key]
+    dialog = QDialog(parent)
+    dialog.setWindowTitle("Stockfish settings")
+    layout = QVBoxLayout(dialog)
+    page = ScrollablePage()
+    layout.addWidget(page)
+    form = QFormLayout(page.widget())
+    form.setVerticalSpacing(10)
+    form.addRow(QLabel("Review settings", objectName="section"))
+    _, fields = review_fields(form, settings)
+    form.addRow(QLabel("The time limit applies to each search. A review uses multiple searches.",
+                       wordWrap=True))
+    form.addRow(QLabel("Trying another preset keeps your saved review and statistics intact. "
+                       "Change defaults in Settings on Home.", wordWrap=True))
+    buttons = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
+    buttons.button(QDialogButtonBox.Ok).setText("Analyse again")
+    buttons.accepted.connect(dialog.accept)
+    buttons.rejected.connect(dialog.reject)
+    layout.addWidget(buttons)
+    dialog.resize(460, min(430, parent.screen().availableGeometry().height() - 70))
+    accepted = dialog.exec()
+    dialog.deleteLater()
+    if accepted:
+        settings.update({key: field.value() for key, field in fields.items()})
+        return settings
+
+
+def run_engine(parent, db, targets, attempt=None, deadline=None, *, settings=None):
+    if settings is None:
+        settings = options(db)
     filename = db.execute("PRAGMA database_list").fetchone()[2]
     app = QCoreApplication.instance()
     name = f"comparison:{filename}:{attempt}"
@@ -141,26 +225,15 @@ class Screen(QDialog):
         self.install_status.setWordWrap(True)
         form.addRow(self.install)
         form.addRow(self.install_status)
-        self.fields = {}
-        for key, label, maximum in [
-            ("screen", "Screening depth", 128), ("correction", "Decision depth", 128),
-            ("continuation", "Continuation depth", 128),
-            ("threads", "Threads", 1024), ("hash", "Hash (MiB)", 1048576),
-            ("lines", "Correction lines", 5),
-        ]:
-            field = QSpinBox()
-            field.setRange(1, maximum)
-            field.setValue(current[key])
-            self.fields[key] = field
-            form.addRow(label, field)
+        self.preset, self.fields = review_fields(form, current)
+        self.fields["screen"] = QSpinBox(minimum=1, maximum=128, value=current["screen"])
+        form.addRow("Screening depth", self.fields["screen"])
         self.precompute = QCheckBox("Analyse in the background while solving")
         self.precompute.setChecked(current.get("precompute", True))
-        self.precompute.toggled.connect(self.update_batch)
         form.addRow(self.precompute)
         self.batch = QSpinBox()
         self.batch.setRange(1, 1000000)
         self.batch.setValue(current.get("batch", 50))
-        self.batch.valueChanged.connect(self.update_batch)
         form.addRow("Positions per batch", self.batch)
         screen = QPushButton("Save engine settings and screen next batch")
         screen.clicked.connect(self.screen)
@@ -215,8 +288,8 @@ class Screen(QDialog):
         buttons.rejected.connect(self.reject)
         outer.addWidget(buttons)
         self.path.textChanged.connect(self.update_batch)
-        for field in self.fields.values():
-            field.valueChanged.connect(self.update_batch)
+        for key in ("screen", "threads", "hash"):
+            self.fields[key].valueChanged.connect(self.update_batch)
         self.update_batch()
 
     def install_engine(self):
@@ -255,11 +328,14 @@ class Screen(QDialog):
         if path:
             self.path.setText(path)
 
+    @property
+    def settings(self):
+        settings = {key: field.value() for key, field in self.fields.items()}
+        settings.update(path=self.path.text().strip() or default_engine(),
+                        precompute=self.precompute.isChecked(), batch=self.batch.value())
+        return settings
+
     def update_batch(self):
-        self.settings = {key: field.value() for key, field in self.fields.items()}
-        self.settings["path"] = self.path.text().strip() or default_engine()
-        self.settings["precompute"] = self.precompute.isChecked()
-        self.settings["batch"] = self.batch.value()
         scores = screening(self.home.db, self.settings, self.home.name)
         pool = [(game, ply) for game, moves in self.home.pool.items() for ply, key in moves]
         self.pending = [item for item in pool if item not in scores]

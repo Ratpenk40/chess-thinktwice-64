@@ -10,8 +10,8 @@ from PySide6.QtCore import QStandardPaths, Qt
 from PySide6.QtGui import QShortcut
 from PySide6.QtSvgWidgets import QSvgWidget
 from PySide6.QtWidgets import (
-    QAbstractItemView, QApplication, QCheckBox, QComboBox, QDialog, QGridLayout, QHBoxLayout, QLabel,
-    QMessageBox, QPushButton, QTableWidget, QTableWidgetItem, QTabWidget, QToolButton, QVBoxLayout, QWidget,
+    QAbstractItemView, QApplication, QBoxLayout, QCheckBox, QComboBox, QDialog, QGridLayout, QHBoxLayout, QLabel,
+    QMessageBox, QPushButton, QSizePolicy, QTableWidget, QTableWidgetItem, QTabWidget, QToolButton, QVBoxLayout,
 )
 
 from ctt64.library.sessions import set_games_excluded
@@ -20,7 +20,7 @@ from ctt64.ui.appearance import COMBO_STYLE, FullScreenSwitch, board_svg
 from .correction import Branches, LinkedLines, Overview, ScrollablePage, scrolled_notes
 from .engine import comparison_preview, saved_comparison
 from .metrics import decision_metrics, numeric, score_text, session_time_text, summary_from_metrics, time_text
-from .screen import run_engine
+from .screen import review_options, review_preset, run_engine
 from .statistics import engine_label, report_metrics
 
 
@@ -135,10 +135,24 @@ def history(parent, db, attempt):
     dialog.deleteLater()
 
 
-def depth_label(config):
+def review_summary(config, color):
+    perspective = "White perspective" if color else "Black perspective"
+    if not config:
+        return f"Offline  ·  {perspective}"
+    preset = review_preset(dict(config, correction=config.get("depth")))
+    heading = f"{config.get('version') or 'Stockfish'}  ·  {preset}  ·  {perspective}"
+    limits = []
+    if "depth" in config:
+        limits.append(f"Depth {config['depth']}")
     if "continuation" in config:
-        return f"decision d{config['depth']} · continuation d{config['continuation']}"
-    return f"depth {config['depth']}"
+        limits.append(f"Continuation {config['continuation']}")
+    for key in ("lines", "threads"):
+        if key in config:
+            unit = key[:-1] if config[key] == 1 else key
+            limits.append(f"{config[key]} {unit}")
+    seconds = config.get("max_seconds")
+    limits.append(f"{seconds} s/search" if seconds else "No time limit")
+    return "  ·  ".join([heading, *limits])
 
 
 def game_flag(db, game_id):
@@ -173,8 +187,28 @@ def compare(parent, db, attempt):
     game_id, ply, settings = reviewable
     target = game_id, ply
     ranked = json.loads(settings or "{}").get("ranked", False)
+    alternate = None
+    tab = 0
+
+    def change_engine():
+        nonlocal alternate, tab
+        limits = review_options(dialog, db, config)
+        if limits is None:
+            return
+        rerun = run_engine(dialog, db, [target], attempt, settings=limits)
+        if not rerun:
+            return
+        if not rerun.completed_report:
+            QMessageBox.warning(dialog, "Stockfish", rerun.message)
+            return
+        # A retry can produce the first completed report, which belongs in history.
+        recorded = db.execute("SELECT profile FROM reports WHERE attempt=? AND complete=1", (attempt,)).fetchone()
+        alternate = None if recorded == (rerun.key,) else (json.loads(rerun.key), rerun.completed_report)
+        tab = dialog.views.currentIndex()
+        dialog.done(Comparison.Reanalyse)
+
     while True:
-        saved = saved_comparison(db, attempt)
+        saved = alternate or saved_comparison(db, attempt)
         task = None
         if not saved:
             # Allow time for the first Matplotlib import within the 15-second preview target.
@@ -190,16 +224,21 @@ def compare(parent, db, attempt):
         if parent is not None:
             exclude_game.toggled.connect(parent.exclude_game.setChecked)
         dialog = Comparison(parent, config, report, candidates, ranked=ranked, exclude_game=exclude_game)
+        dialog.views.setCurrentIndex(tab)
+        dialog.engine_settings.clicked.connect(change_engine)
+        if alternate:
+            dialog.progress.setText("This review only")
         if task and not saved:
             dialog.follow(db, attempt, task)
         result = dialog.exec()
         dialog.deleteLater()
-        if result != Comparison.Retry:
+        if result not in (Comparison.Retry, Comparison.Reanalyse):
             return
 
 
 class Comparison(QDialog):
     Retry = 2
+    Reanalyse = 3
 
     def __init__(self, parent, config, report, candidates, *, ranked=False, exclude_game=None):
         super().__init__(parent)
@@ -217,21 +256,28 @@ class Comparison(QDialog):
         self.moves = {}
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(0)
         self.views = QTabWidget()
         self.views.setDocumentMode(True)
         self.views.tabBar().setDrawBase(False)
         self.views.setCornerWidget(QLabel("Chess ThinkTwice 64   /   Review", objectName="brand"), Qt.TopLeftCorner)
         layout.addWidget(self.views)
+        engine_bar = QHBoxLayout()
+        engine_bar.setContentsMargins(16, 5, 16, 3)
+        layout.addLayout(engine_bar)
+        self.engine_summary = QLabel(review_summary(config, self.color), objectName="muted",
+                                     wordWrap=True, textFormat=Qt.PlainText)
+        engine_bar.addWidget(self.engine_summary, 1)
+        self.engine_settings = QToolButton(text="Engine settings…")
+        self.engine_settings.setToolTip("Choose a preset or change Stockfish limits for this review")
+        engine_bar.addWidget(self.engine_settings)
         footer = QHBoxLayout()
-        footer.setContentsMargins(22, 6, 22, 14)
+        footer.setContentsMargins(16, 0, 16, 6)
         layout.addLayout(footer)
-        engine = f"{config['version']}   ·   {depth_label(config)}" if config else "Offline"
-        footer.addWidget(QLabel(f"{engine}   ·   {'White' if self.color else 'Black'} perspective",
-                                objectName="muted", wordWrap=True), 1)
         self.progress = QLabel("Analysis complete" if config else "Analysis unavailable. Check Stockfish in Settings.",
                                objectName="muted")
         self.progress.setWordWrap(True)
-        self.progress.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
+        self.progress.setAlignment(Qt.AlignLeft | Qt.AlignVCenter)
         footer.addWidget(self.progress, 1)
         self.retry = QToolButton(text="Retry analysis")
         QShortcut("Ctrl+R", self.retry, activated=self.retry.click)
@@ -279,7 +325,13 @@ class Comparison(QDialog):
         self.views.addTab(self.overview, "Overview")
         details = ScrollablePage()
         self.views.addTab(details, "Analysis details")
-        layout = QVBoxLayout(details.widget())
+        columns = QHBoxLayout(details.widget())
+        columns.setSpacing(16)
+        left = QVBoxLayout()
+        left.setAlignment(Qt.AlignTop)
+        columns.addLayout(left)
+        plots = QVBoxLayout()
+        columns.addLayout(plots, 1)
         self.selector = QComboBox()
         self.entries = []
         comments = {}
@@ -306,16 +358,11 @@ class Comparison(QDialog):
             self.views.setTabToolTip(i, f"{self.views.tabText(i)} ({key})")
         self.selector.setCurrentIndex(initial)
         self.selector.setVisible(bool(self.entries))
-        layout.addWidget(self.selector)
+        plots.addWidget(self.selector)
         self.detail = QLabel()
         notes = scrolled_notes(self.detail)
         notes.setFixedHeight(notes.minimumHeight())
-        layout.addWidget(notes)
-        top = QHBoxLayout()
-        layout.addLayout(top)
-        left = QVBoxLayout()
-        left.setAlignment(Qt.AlignTop)
-        top.addLayout(left)
+        plots.addWidget(notes)
         self.board = QSvgWidget()
         left.addWidget(self.board, alignment=Qt.AlignHCenter)
         controls = QHBoxLayout()
@@ -345,8 +392,6 @@ class Comparison(QDialog):
         self.selected_line = None
         self.canvas.mpl_connect("button_press_event", self.pick)
         self.canvas.setToolTip("Click a point to follow a line. Click again to cycle through overlapping lines.")
-        plots = QVBoxLayout()
-        top.addLayout(plots, 1)
         controls = QHBoxLayout()
         plots.addLayout(controls)
         self.plot_mode = QComboBox()
@@ -354,6 +399,8 @@ class Comparison(QDialog):
         self.plot_mode.addItems(["Evaluation", "Delta", "Heatmap"])
         self.plot_mode.currentTextChanged.connect(self.draw_plot)
         controls.addWidget(self.plot_mode)
+        self.plot_lines = QHBoxLayout()
+        controls.addLayout(self.plot_lines)
         self.toggles = {}
         dark = self.palette().window().color().lightness() < 128
         self.colors = (["#60d6e5", "#beabff", "#83d8b3", "#f8b979"] if dark else
@@ -365,22 +412,29 @@ class Comparison(QDialog):
                                  "QToolButton:checked {background: palette(base); color: " + color +
                                  "; border-bottom: 3px solid " + color + "; padding-bottom: 3px;}")
             toggle.toggled.connect(self.draw_plot)
-            controls.addWidget(toggle)
+            if len(self.toggles) % 2 == 0:
+                pair = QHBoxLayout()
+                self.plot_lines.addLayout(pair)
+            pair.addWidget(toggle)
             self.toggles[role] = toggle
         controls.addStretch()
-        plots.addWidget(self.canvas, 1)
-        self.readout = QLabel()
+        self.canvas.setMinimumHeight(200)
+        self.canvas.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Ignored)
+        plots.addWidget(self.canvas, 5)
+        self.readout = QLabel(wordWrap=True)
         self.readout.setAlignment(Qt.AlignCenter)
         plots.addWidget(self.readout)
         self.tabs = QTabWidget()
-        layout.addWidget(self.tabs)
-        lines = QWidget()
+        plots.addWidget(self.tabs, 4)
+        lines = ScrollablePage()
         self.tabs.addTab(lines, "Engine lines")
-        self.line_rows = QGridLayout(lines)
+        self.line_rows = QGridLayout(lines.widget())
+        self.line_rows.setContentsMargins(4, 4, 4, 4)
+        self.line_rows.setSpacing(4)
         self.line_rows.setColumnStretch(10, 1)
         self.line_rows.setRowStretch(4, 1)
         lines.setStyleSheet("""
-            QToolButton {padding: 4px 9px; border: 1px solid palette(midlight);
+            QToolButton {padding: 3px 5px; border: 1px solid palette(midlight);
                          border-radius: 4px; background: palette(base); color: palette(text);}
             QToolButton:hover {background: palette(midlight);}
             QToolButton:checked {background: palette(highlight); color: palette(highlighted-text);}
@@ -392,12 +446,10 @@ class Comparison(QDialog):
         self.grid.currentCellChanged.connect(self.select)
         copy = QPushButton("Copy selected FEN")
         copy.clicked.connect(lambda: QApplication.clipboard().setText(self.fen))
-        actions = QHBoxLayout()
-        actions.addWidget(copy)
+        left.addWidget(copy)
         self.cancel = QToolButton(text="Stop analysis")
         self.cancel.hide()
         footer.addWidget(self.cancel)
-        layout.addLayout(actions)
         self.selector.currentIndexChanged.connect(self.plot)
         self.plot(initial)
         available = self.screen().availableGeometry()
@@ -413,8 +465,13 @@ class Comparison(QDialog):
         pair = max(200, min(side, self.height() - 285))
         for board in self.linked.boards:
             board.setFixedSize(pair, pair)
-        small = max(200, min(320, self.width() - 550, self.height() - 340))
-        self.board.setFixedSize(small, small)
+        # Leave room for the plot toolbar beside the board and navigation below it.
+        detail = max(200, min(self.width() * 46 // 100, self.height() - 240))
+        self.board.setFixedSize(detail, detail)
+        tools = [self.plot_mode, *self.toggles.values()]
+        required = sum(tool.sizeHint().width() + self.plot_lines.spacing() for tool in tools)
+        wrap = required > self.width() - detail - 40
+        self.plot_lines.setDirection(QBoxLayout.TopToBottom if wrap else QBoxLayout.LeftToRight)
 
     def show_lines(self):
         # The root ranking is fixed once the first search returns.
@@ -450,14 +507,15 @@ class Comparison(QDialog):
             if any(c["final"] and c["move"] == line["pv"][0] for c in self.report["choices"]):
                 tags.append("Your move")
             if self.report["actual"] == line["pv"][0]:
-                tags.append("Played in game")
-            rows.addWidget(QLabel(" · ".join(tags)), rank, 10)
+                tags.append("Game move")
+            rows.addWidget(QLabel("\n".join(tags)), rank, 10)
 
     def follow(self, db, attempt, task):
         self.db = db
         self.attempt = attempt
         self.task = task
         self.progress.setText("Analysing · Scores update automatically")
+        self.engine_settings.setEnabled(False)
         self.retry.hide()
         self.cancel.show()
         self.cancel.clicked.connect(task.cancel)
@@ -472,6 +530,7 @@ class Comparison(QDialog):
 
     def finished_analysis(self):
         self.refresh()
+        self.engine_settings.setEnabled(True)
         self.cancel.hide()
         self.progress.setText(self.task.message)
         self.retry.setVisible(not saved_comparison(self.db, self.attempt))

@@ -180,13 +180,16 @@ class Branches(ScrollablePage):
         layout.addLayout(right, 1)
         controls = QHBoxLayout()
         right.addLayout(controls)
-        controls.addWidget(QLabel("Variation tree", objectName="section"), 1)
+        alternatives = QHBoxLayout()
+        right.addLayout(alternatives)
         self.sources = {}
-        for name in ("Your lines", "Best play", "Original game"):
-            toggle = QCheckBox(name, checked=True)
-            toggle.toggled.connect(self.rebuild)
-            controls.addWidget(toggle)
-            self.sources[name] = toggle
+        for row, names in ((controls, ("Your lines", "Best play", "Original game")),
+                           (alternatives, ("Engine #2", "Engine #3", "Engine #4"))):
+            for name in names:
+                toggle = QCheckBox(name, checked=row is controls)
+                toggle.toggled.connect(self.rebuild)
+                row.addWidget(toggle)
+                self.sources[name] = toggle
         self.tree = BranchTree()
         self.tree.setAccessibleName("Variation tree")
         self.tree.currentItemChanged.connect(self.select)
@@ -197,7 +200,28 @@ class Branches(ScrollablePage):
         right.addWidget(self.notes, 1)
 
     def refresh(self, report):
-        self.paths = report["paths"]
+        self.paths = report["paths"].copy()
+        start = self.paths["Best play"][0]
+        lines = report.get("engine_lines", [])
+        for rank in range(2, 5):
+            name = f"Engine #{rank}"
+            toggle = self.sources[name]
+            available = rank <= len(lines) and bool(lines[rank - 1]["pv"])
+            toggle.setVisible(available)
+            if not available:
+                continue
+            line = lines[rank - 1]
+            board = chess.Board(start["fen"])
+            path = [start]
+            for uci in line["pv"][:8]:
+                move = board.parse_uci(uci)
+                san = board.san(move)
+                board.push(move)
+                path.append(dict(uci=uci, san=san, fen=board.fen()))
+            # Only the root score is available for these alternatives.
+            toggle.setText(f"#{rank}  {path[1]['san']}  {score_text(line['score'])}")
+            toggle.setToolTip(f"Stockfish line #{rank}")
+            self.paths[name] = path
         self.rebuild()
 
     def rebuild(self):
@@ -211,7 +235,7 @@ class Branches(ScrollablePage):
         self.points = {(): start}
         self.sources_by_prefix = {(): []}
         for source, toggle in self.sources.items():
-            if not toggle.isChecked():
+            if toggle.isHidden() or not toggle.isChecked():
                 continue
             names = self.comments if source == "Your lines" else [source]
             for name in names:
@@ -220,7 +244,8 @@ class Branches(ScrollablePage):
                     parent = nodes[prefix]
                     prefix += (point["uci"],)
                     if prefix not in nodes:
-                        nodes[prefix] = QTreeWidgetItem(parent, [point["san"], "", score_text(point["score"])])
+                        score = score_text(point["score"]) if "score" in point else ""
+                        nodes[prefix] = QTreeWidgetItem(parent, [point["san"], "", score])
                         nodes[prefix].setData(0, Qt.UserRole, prefix)
                         self.points[prefix] = point
                         self.sources_by_prefix[prefix] = []

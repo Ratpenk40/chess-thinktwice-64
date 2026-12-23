@@ -35,6 +35,7 @@ def options(db):
         settings["continuation"] = min(11, settings["correction"])
     if not settings.get("path"):
         settings["path"] = default_engine()
+    settings.setdefault("max_seconds", 0)
     return settings
 
 
@@ -53,6 +54,8 @@ def profile(db, settings, stage, version=None):
                   lines=2 if stage == "screen" else settings["lines"])
     if stage == "correction":
         config["continuation"] = settings["continuation"]
+        if settings.get("max_seconds"):
+            config["max_seconds"] = settings["max_seconds"]
     return json.dumps(config, sort_keys=True)
 
 
@@ -103,7 +106,7 @@ class Analysis:
             # Reconstruct an in-progress comparison from finished searches only.
             return []
         depth = self.settings["continuation"] if path else self.settings["depth"]
-        limit = chess.engine.Limit(depth=depth)
+        limit = chess.engine.Limit(depth=depth, time=self.settings.get("max_seconds"))
         count = 1 if forced else min(board.legal_moves.count(), self.settings["lines"])
         infos = self.engine.analyse(board, limit, multipv=count,
                                     root_moves=[board.parse_uci(forced)] if forced else None)
@@ -245,6 +248,7 @@ class EngineTask(QThread):
         self.draft = draft
         self.engine = None
         self.key = None
+        self.completed_report = None
         self.message = ""
 
     def cancel(self):
@@ -332,6 +336,7 @@ class EngineTask(QThread):
     def save_report(self, db, report, complete):
         if complete and report["choices"]:
             report["metrics"] = decision_metrics(report)
+        data = json.dumps(report)
         with db:
             db.execute("""
                 INSERT INTO reports(attempt, profile, data, complete, updated_utc)
@@ -339,5 +344,8 @@ class EngineTask(QThread):
                 ON CONFLICT(attempt) DO UPDATE SET profile=excluded.profile, data=excluded.data,
                     complete=excluded.complete, updated_utc=excluded.updated_utc
                 WHERE reports.complete=0
-            """, (self.attempt, self.key, json.dumps(report), complete))
+            """, (self.attempt, self.key, data, complete))
+        if complete:
+            # Use the same metric keys as saved history, even for a temporary rerun.
+            self.completed_report = json.loads(data)
         self.updated.emit()

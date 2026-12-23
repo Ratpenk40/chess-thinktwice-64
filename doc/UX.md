@@ -38,9 +38,19 @@ Keep the board and answer editor side by side when space permits. Show the side 
 
 ## Correction and statistics
 
-Open **Overview** with the original move, final decision, engine choice, rank comparison and notes. Show pending or failed analysis with a retry action. **Branches** overlays the player's moves, best play and original game with individual visibility controls and distinct labels. **Compare** allows two independently selected lines with linked stepping, stopping at available moves. Keep correction read-only.
+Show the engine version, preset, perspective, decision and continuation depth limits, line count, threads and time limit on every review tab. **Engine settings** opens the recorded limits for editing. **Analyse again** tries changes in this review and returns to the same tab. A cancelled or failed search leaves the previous view intact. Set defaults for future reviews under **Settings → Stockfish**.
 
-Under **Analysis details**, retain the table, complete FEN copy and selectable plots. Offer Evaluation and Delta first, Heatmap for detail. Toggle the entered variation, candidate plus best play, best play and original game independently. Changing variation updates the corresponding candidate line. Clicking a point selects its line and ply. A move tick steps the board along the selected line. Keep the same ply where available and show when a line ends. The [metric definitions](METRICS.md) govern all scores.
+| Review preset | Decision depth | Continuation depth | Lines | Max time per search |
+| --- | ---: | ---: | ---: | --- |
+| Fast | 10 | 8 | 3 | 1 second |
+| Standard (default) | 14 | 11 | 5 | No time limit |
+| Deep | 18 | 14 | 5 | No time limit |
+
+Presets keep the configured threads and hash size. Edit any limit directly for a custom search. The time limit applies separately to each search within a review.
+
+Open **Overview** with the original move, final decision, engine choice, rank comparison and notes. Show pending or failed analysis with a retry action. **Branches** overlays the player's moves, best play and original game with individual visibility controls and distinct labels. Offer independent checkboxes for Stockfish lines 2, 3 and 4 as they become available. Leave these alternatives off by default. **Compare** allows two independently selected lines with linked stepping, stopping at available moves. Keep correction read-only.
+
+Under **Analysis details**, let the board grow with the window. Keep move navigation and FEN copy under the board, with plots, engine lines and move details alongside it. Offer Evaluation and Delta first, Heatmap for detail. Toggle the entered variation, candidate plus best play, best play and original game independently. Changing variation updates the corresponding candidate line. Clicking a point selects its line and ply. A move tick steps the board along the selected line. Keep the same ply where available and show when a line ends. The [metric definitions](METRICS.md) govern all scores.
 
 Statistics should answer where the player improves, which openings and phases remain hard, whether good moves were considered but ranked poorly, how accurately replies were anticipated and how results vary with thinking time and repeat encounters.
 

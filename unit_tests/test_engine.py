@@ -17,6 +17,7 @@ from ctt64.analysis.engine import (
 from ctt64.analysis.metrics import decision_metrics, loss, player_score, summary, time_text
 from ctt64.analysis.review import Comparison, compare, history
 from ctt64.analysis.screen import Screen, filter_pool
+from ctt64.analysis.statistics import engine_label
 from ctt64.library.sessions import category, draw, start_session
 from ctt64.library.sync import initialize, sync
 from ctt64.training.window import Training
@@ -114,11 +115,13 @@ class SyntheticEngine:
     def __init__(self):
         self.calls = []
         self.depths = []
+        self.times = []
         self.configure = Mock()
 
     def analyse(self, board, limit, multipv, root_moves):
         self.calls.append((board.ply(), root_moves))
         self.depths.append(limit.depth)
+        self.times.append(limit.time)
         moves = root_moves or list(board.legal_moves)[:multipv]
         result = []
         for rank, move in enumerate(moves):
@@ -244,6 +247,40 @@ class SearchTests(unittest.TestCase):
         changed = dict(settings, continuation=10)
         self.assertEqual(profile(self.db, settings, "screen"), profile(self.db, changed, "screen"))
         self.assertNotEqual(profile(self.db, settings, "correction"), profile(self.db, changed, "correction"))
+
+    def test_time_limit_applies_to_every_comparison_search_but_not_screening(self):
+        self.assertEqual(self.settings["max_seconds"], 0)
+        original = profile(self.db, self.settings, "correction")
+        self.assertNotIn("max_seconds", json.loads(original))
+        screen = profile(self.db, self.settings, "screen")
+        self.settings["max_seconds"] = 2
+        self.assertEqual(screen, profile(self.db, self.settings, "screen"))
+        self.task().analyse(self.db)
+        self.assertEqual(set(self.engine.times), {None})
+        self.engine = SyntheticEngine()
+        self.task(True).analyse(self.db)
+        config, _ = saved_comparison(self.db, self.attempt)
+        self.assertEqual(config["max_seconds"], 2)
+        self.assertEqual(set(self.engine.times), {2})
+        self.assertEqual(set(self.engine.depths), {14, 11})
+        self.assertTrue(any(forced for _, forced in self.engine.calls))
+
+    def test_history_distinguishes_timed_and_unlimited_searches(self):
+        config = dict(version="Testfish", depth=14, continuation=11)
+        self.assertNotIn("per search", engine_label(json.dumps(config)))
+        self.assertIn("2 s per search", engine_label(json.dumps(dict(config, max_seconds=2))))
+
+    def test_rerun_returns_new_report_and_keeps_completed_history(self):
+        first = self.task(True)
+        first.analyse(self.db)
+        saved = saved_comparison(self.db, self.attempt)
+        self.assertEqual(first.completed_report, saved[1])
+        self.settings["lines"] = 4
+        rerun = self.task(True)
+        self.assertIsNone(rerun.completed_report)
+        rerun.analyse(self.db)
+        self.assertEqual(len(rerun.completed_report["ranking"]), 4)
+        self.assertEqual(saved_comparison(self.db, self.attempt), saved)
 
     def test_old_reports_remain_complete(self):
         self.db.execute("DROP TABLE reports")

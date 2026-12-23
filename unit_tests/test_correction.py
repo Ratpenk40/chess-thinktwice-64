@@ -3,9 +3,10 @@ import sqlite3
 import unittest
 from unittest.mock import patch
 
+import chess
 from PySide6.QtCore import Qt
 from PySide6.QtTest import QTest
-from PySide6.QtWidgets import QApplication
+from PySide6.QtWidgets import QApplication, QCheckBox
 
 from ctt64.training.decision import save
 from ctt64.analysis.engine import Analysis
@@ -89,6 +90,57 @@ class CorrectionTests(unittest.TestCase):
         view.sources["Your lines"].click()
         self.assertEqual(view.tree.topLevelItem(0).childCount(), 1)
         self.assertEqual(view.tree.topLevelItem(0).child(0).text(0), "d4")
+
+    def test_branches_can_overlay_independent_stockfish_alternatives_as_they_arrive(self):
+        dialog = self.open()
+        view = dialog.branches
+        dialog.views.setCurrentWidget(view)
+        dialog.show()
+        self.assertEqual(len([b for b in view.findChildren(QCheckBox) if b.isVisible()]), 3)
+        self.report["engine_lines"] = [
+            dict(score=53, pv=["d2d4", "d7d5"]), dict(score=22, pv=["e2e4", "c7c5"]),
+            dict(score=15, pv=["c2c4", "e7e5"]), dict(score=10, pv=["g1f3", "d7d5"]),
+        ]
+        view.refresh(self.report)
+        toggles = [b for b in view.findChildren(QCheckBox) if b.isVisible() and not b.isChecked()]
+        self.assertEqual(len(toggles), 3)
+        for toggle in toggles:
+            toggle.click()
+        root = view.tree.topLevelItem(0)
+        moves = {root.child(i).text(0): root.child(i) for i in range(root.childCount())}
+        self.assertEqual(set(moves), {"e4", "d4", "c4", "Nf3"})
+        self.assertIn("#2", moves["e4"].text(1))
+        self.assertIn("Candidate 1", moves["e4"].text(1))
+        self.assertIn("#3", moves["c4"].text(1))
+        self.assertIn("#4", moves["Nf3"].text(1))
+        view.tree.setCurrentItem(moves["Nf3"].child(0))
+        board = chess.Board()
+        board.push_san("Nf3")
+        board.push_san("d5")
+        self.assertEqual(view.fen, board.fen())
+        next(b for b in toggles if "#3" in b.text()).click()
+        view.refresh(self.report)
+        self.assertEqual(view.tree.topLevelItem(0).childCount(), 3)
+        self.assertEqual(view.fen, board.fen())
+        self.assertNotIn("Engine #2", self.report["paths"])
+        view.refresh(dict(self.report, engine_lines=[]))
+        self.assertTrue(all(b.isHidden() for b in toggles))
+        self.assertEqual(view.tree.topLevelItem(0).childCount(), 2)
+
+    def test_branches_fit_available_engine_toggles_on_a_small_screen(self):
+        self.report["engine_lines"] = [
+            dict(score=53, pv=["d2d4"]), dict(score=22, pv=["e2e4"]),
+            dict(score=15, pv=["c2c4"]), dict(score=10, pv=["g1f3"]),
+        ]
+        dialog = self.open()
+        # Leave room for the original toggles even with Qt's wide fallback font.
+        dialog.resize(1024, 500)
+        dialog.views.setCurrentWidget(dialog.branches)
+        dialog.show()
+        self.app.processEvents()
+        for box in dialog.branches.findChildren(QCheckBox):
+            self.assertEqual(box.visibleRegion().boundingRect(), box.rect())
+            self.assertGreaterEqual(box.width(), box.sizeHint().width())
 
     def test_clicking_a_sibling_variation_card_updates_the_review_board(self):
         dialog = self.open()

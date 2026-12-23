@@ -58,6 +58,8 @@ Save drafts locally. Submit freezes the answer and elapsed time, then advances a
 
 ## 5. Review
 
+Display the engine limits recorded with each comparison. Offer [review presets](UX.md#correction-and-statistics) and custom settings. Apply a nonzero time limit per search alongside the depth limit. Include the time limit in the comparison cache key and preserve compatibility with existing unlimited searches. Keep screening independent of review presets. Save the first completed comparison for history and statistics. Allow trying other settings without replacing that result or the submitted answer.
+
 Open Overview first. Offer Branches and linked Compare views, showing the player's comments alongside the original game and available analysis. Keep submitted answers read-only. Retain tables and graphs under Analysis details. Select a line and ply to view its static board and copy its complete FEN. Support Evaluation and Delta as primary plots with Heatmap in detailed analysis. See [plot definitions](METRICS.md#review-plots).
 
 History lists sessions, dates, player, mode, elapsed time, completion and a compact summary. Reopen attempts, including original text, variations, timing and corrections. Allow Favourite, Review later, Mastered and Exclude position. Exclude position blocks future selection even after sync, across games reaching the same position. Offer Exclude game separately after submission and in Stockfish review. Preserve history and allow explicit undo. Offer a manual Review later pool. Automatic scheduling is deferred.
