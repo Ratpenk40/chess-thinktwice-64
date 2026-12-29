@@ -1,6 +1,8 @@
 import json
 import random
+import sqlite3
 import time
+from datetime import datetime
 from pathlib import Path
 
 from PySide6.QtCore import QCoreApplication, QSignalBlocker, QStandardPaths, QTimer
@@ -10,7 +12,8 @@ from PySide6.QtWidgets import (
     QVBoxLayout,
 )
 
-from ctt64.library.sessions import CATEGORIES
+from ctt64.library.sessions import CATEGORIES, LOCAL_PGN
+from ctt64.library.sync import save_preferences, sync_preferences
 from .correction import ScrollablePage
 from .engine import EngineTask, default_engine, options, screening, stockfish_path
 from .install import InstallThread
@@ -215,6 +218,30 @@ class Screen(QDialog):
         self.appearance = home.board_settings.editor()
         appearance.setWidget(self.appearance)
         self.tabs.addTab(appearance, "Appearance")
+        online = ScrollablePage()
+        self.tabs.addTab(online, "Chess.com")
+        layout = QVBoxLayout(online.widget())
+        self.auto_sync = QCheckBox("Sync automatically on startup and when switching to this player")
+        self.sync_requested = False
+        self.sync_now = QPushButton("Save and sync now")
+        self.sync_now.clicked.connect(lambda: self.accept(sync_now=True))
+        self.auto_sync.setEnabled(home.name not in ("", ".", "..", LOCAL_PGN))
+        self.sync_now.setEnabled(self.auto_sync.isEnabled())
+        if self.auto_sync.isEnabled():
+            layout.addWidget(QLabel(f"Chess.com player · {home.name}"))
+            enabled, last = sync_preferences(home.db, home.name)
+            self.auto_sync.setChecked(enabled)
+            stamp = datetime.fromtimestamp(last).strftime("%Y-%m-%d %H:%M") if last else "Never"
+            layout.addWidget(QLabel(f"Last successful sync · {stamp}"))
+        else:
+            layout.addWidget(QLabel("Select a Chess.com player on Home to enable automatic sync."))
+        layout.addWidget(self.auto_sync)
+        layout.addWidget(QLabel("Recent sync checks from the last sync day through today. "
+                                "The first check starts with your latest saved game, or all history for a new player.",
+                                wordWrap=True))
+        layout.addWidget(self.sync_now)
+        layout.addWidget(QLabel("Use Sync on Home to import a specific date range.", wordWrap=True))
+        layout.addStretch()
         self.resize(620, min(640, home.screen().availableGeometry().height() - 70))
         layout = QVBoxLayout(engine.widget())
         form = QFormLayout()
@@ -257,7 +284,7 @@ class Screen(QDialog):
         layout.addWidget(QLabel("Screening uses the current player, date, opening, phase and review filters."))
         self.status = QLabel(wordWrap=True)
         outer.addWidget(self.status)
-        self.tabs.currentChanged.connect(lambda: self.status.setHidden(self.tabs.currentWidget() is appearance))
+        self.tabs.currentChanged.connect(lambda: self.status.setHidden(self.tabs.currentWidget() in (appearance, online)))
         layout = QVBoxLayout(selection.widget())
         layout.addWidget(QLabel("Stratified selection and evaluation limits require screened positions."))
         self.strategy = QComboBox()
@@ -377,7 +404,7 @@ class Screen(QDialog):
         run_engine(self, self.home.db, targets)
         self.update_batch()
 
-    def accept(self):
+    def accept(self, *, sync_now=False):
         if self.installer and self.installer.isRunning():
             self.install_status.setText("Wait for installation to finish or choose Cancel.")
             return
@@ -393,7 +420,14 @@ class Screen(QDialog):
             return
         if not self.home.board_settings.save(self.appearance):
             return
+        if self.auto_sync.isEnabled():
+            try:
+                save_preferences(self.home.db, self.home.name, auto_sync=self.auto_sync.isChecked())
+            except sqlite3.Error as error:
+                QMessageBox.warning(self, "Chess.com", f"Could not save automatic sync: {error}")
+                return
         self.save_engine()
         self.home.bounds = (low, high) if self.range.isChecked() else None
         self.home.weights = weights if self.strategy.currentIndex() else None
+        self.sync_requested = sync_now
         super().accept()

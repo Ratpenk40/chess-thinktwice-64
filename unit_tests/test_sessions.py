@@ -64,7 +64,7 @@ class SessionTests(unittest.TestCase):
         self.addCleanup(window.close)
         now.return_value = 35
         window.timer.timeout.emit()
-        self.assertIn("119:25", window.clock.text())
+        self.assertIn("89:25", window.clock.text())
         text = " ".join(label.text() for label in window.findChildren(QLabel) if label.isVisible())
         self.assertIn("Total spent  00:35", text)
         self.assertIn("This position  00:15", text)
@@ -97,7 +97,7 @@ class SessionTests(unittest.TestCase):
         window.paper_seconds.setValue(4)
         self.assertIn("03:04", window.picker.currentText())
         self.assertIn("Total entered  03:04", window.exam_times.text())
-        self.assertIn("116:56", window.clock.text())
+        self.assertIn("101:56", window.clock.text())
         window.go_to(1)
         second = self.home.training
         self.addCleanup(second.close)
@@ -234,9 +234,18 @@ class SessionTests(unittest.TestCase):
         self.assertGreater(home.training.attempt, third)
         home.training.close()
 
+    def test_shared_clock_tracks_the_position_count(self):
+        home = self.home
+        home.size_input.setValue(4)
+        self.assertEqual([field.value() for field in home.duration], [1, 0, 0])
+        home.size_input.stepDown()
+        self.assertEqual(home.seconds, 2700)
+        home.size_input.stepUp()
+        self.assertEqual(home.seconds, 3600)
+
     def test_setup_counts_and_durations(self):
         home = self.home
-        self.assertEqual((home.size_input.value(), home.mode.currentText(), home.seconds), (6, "Shared", 7200))
+        self.assertEqual((home.size_input.value(), home.mode.currentText(), home.seconds), (6, "Shared", 5400))
         home.size_input.setValue(0)
         self.assertFalse(home.train.isEnabled())
         home.size_input.setValue(4)
@@ -273,7 +282,7 @@ class SessionTests(unittest.TestCase):
         home = self.home
         home.feedback.setCurrentIndex(0)
         home.mode.setCurrentText("Per position")
-        self.assertEqual(home.seconds, 1200)
+        self.assertEqual(home.seconds, 900)
         home.duration[1].setValue(1)
         home.duration[2].setValue(30)
         home.size_input.setValue(8)
@@ -317,6 +326,7 @@ class SessionTests(unittest.TestCase):
         home = self.home
         home.size_input.setValue(2)
         home.duration[0].setValue(0)
+        home.duration[1].setValue(0)
         home.duration[2].setValue(10)
         home.feedback.setCurrentIndex(1)
         home.train.click()
@@ -419,6 +429,8 @@ class SessionTests(unittest.TestCase):
     def test_paper_exam_keeps_handwritten_times_separate_from_typing(self, now):
         home = self.home
         home.size_input.setValue(2)
+        home.duration[0].setValue(2)
+        home.duration[1].setValue(0)
         now.return_value = 0
         home.train.click()
         first, second = home.training.attempts
@@ -498,7 +510,7 @@ class SessionTests(unittest.TestCase):
         second.cards[0].reason.setText("unfinished")
         now.return_value = 30
         next(b for b in second.findChildren(QPushButton) if b.text() == "Previous").click()
-        self.assertIn("119:30", home.training.clock.text())
+        self.assertIn("89:30", home.training.clock.text())
         self.assertEqual(home.training.cards[0].move.text(), "e4")
         home.training.cards[0].move.setText("d4")
         now.return_value = 35
@@ -508,7 +520,7 @@ class SessionTests(unittest.TestCase):
         now.return_value = 100
         home.train.click()
         self.assertEqual(home.training.index, 5)
-        self.assertIn("119:25", home.training.clock.text())
+        self.assertIn("89:25", home.training.clock.text())
         self.assertEqual([box.text() for box in home.training.findChildren(QCheckBox)], ["Full screen"])
         home.training.finish_exam()
         self.assertIn("Position 2", home.training.message.text())
@@ -539,10 +551,10 @@ class SessionTests(unittest.TestCase):
         home.train.click()
         now.return_value = 10
         home.training.go_to(5)
-        self.assertIn("20:00", home.training.clock.text())
+        self.assertIn("15:00", home.training.clock.text())
         now.return_value = 40
         home.training.go_to(0)
-        self.assertIn("19:50", home.training.clock.text())
+        self.assertIn("14:50", home.training.clock.text())
         last = home.training.attempts[-1]
 
         def change_during_confirmation(*args):

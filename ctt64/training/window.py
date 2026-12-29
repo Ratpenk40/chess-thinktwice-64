@@ -4,11 +4,9 @@ import sqlite3
 import time
 
 import chess.pgn
-import chess.svg
 from PySide6.QtCore import Qt, QTimer, Signal
-from PySide6.QtGui import QShortcut
+from PySide6.QtGui import QIcon, QShortcut
 from PySide6.QtPrintSupport import QPrintPreviewDialog, QPrinter
-from PySide6.QtSvgWidgets import QSvgWidget
 from PySide6.QtWidgets import (
     QApplication, QBoxLayout, QButtonGroup, QCheckBox, QComboBox, QFrame, QHBoxLayout,
     QLabel, QLineEdit, QMessageBox, QPushButton, QScrollArea, QSizePolicy, QSpinBox,
@@ -20,7 +18,7 @@ from ctt64.analysis.metrics import session_time_text, time_text
 from ctt64.analysis.review import compare, game_flag
 from ctt64.library.sessions import clock_text, encounter_text, position_key
 from ctt64.library.sync import player_preferences, save_preferences
-from ctt64.ui.appearance import COMBO_STYLE, FullScreenSwitch
+from ctt64.ui.appearance import ASSETS, COMBO_STYLE, FullScreenSwitch
 from ctt64.ui.board_settings import BoardSettings, palette_button
 from ctt64.ui.board import MoveBoard
 from ctt64.ui.branches import BranchTree
@@ -99,7 +97,6 @@ class Training(QWidget):
             QLabel#muted { color: palette(placeholder-text); }
             QLabel#tag { font-size: 11px; font-weight: bold; letter-spacing: 2px; }
             QLabel#accent, QLabel#tag, QLabel#heading { color: palette(highlight); }
-            QSvgWidget#rook { background: palette(highlight); border-radius: 5px; }
         """)
         viewport = QScrollArea()
         viewport.setWidgetResizable(True)
@@ -116,11 +113,11 @@ class Training(QWidget):
         self.bar.setContentsMargins(18, 8, 18, 8)
         brand = QHBoxLayout()
         brand.setSpacing(10)
-        rook = QSvgWidget(objectName="rook")
-        rook.setFixedSize(26, 26)
-        light_ink = self.palette().highlightedText().color().lightness() > 128
-        rook.load(chess.svg.piece(chess.Piece(chess.ROOK, light_ink)).encode())
-        brand.addWidget(rook)
+        emblem = QIcon(str(ASSETS / "Fused-synthwave-rook-knight-emblem-1.png"))
+        self.setWindowIcon(emblem)
+        logo = QLabel()
+        logo.setPixmap(emblem.pixmap(36, 36))
+        brand.addWidget(logo)
         brand.addWidget(QLabel("Chess ThinkTwice 64", objectName="brand"))
         brand.addWidget(QLabel("Sample" if sample else f"Session {session}", objectName="muted"))
         brand.addStretch()

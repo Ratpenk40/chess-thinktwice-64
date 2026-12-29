@@ -468,7 +468,7 @@ class RedesignTests(unittest.TestCase):
         home.show()
         for name, count, details, settings in [
             ("Quick practice", "1 position", "Untimed · Immediate feedback", (1, "Untimed", 0, 0)),
-            ("Exam", "6 positions", "120 min shared · One submission", (6, "Shared", 7200, 2)),
+            ("Exam", "6 positions", "90 min shared · One submission", (6, "Shared", 5400, 2)),
         ]:
             with self.subTest(name=name):
                 home.navigation.button(home.HOME).click()
@@ -500,7 +500,7 @@ class RedesignTests(unittest.TestCase):
                 self.assertTrue(home.train.isEnabled())
             else:
                 self.assertEqual((home.size_input.value(), home.seconds, home.mode.currentText(),
-                                  home.feedback.currentIndex()), (6, 7200, "Shared", 2))
+                                  home.feedback.currentIndex()), (6, 5400, "Shared", 2))
                 self.assertEqual(home.weights, dict.fromkeys(CATEGORIES, 1))
                 self.assertEqual(home.bounds, (-300, 300))
                 self.assertFalse(home.train.isEnabled())
@@ -522,7 +522,7 @@ class RedesignTests(unittest.TestCase):
         self.assertEqual((home.weights, home.bounds), (None, None))
         self.assertEqual([ply for ply, key in home.games[1]], [2])
         self.assertIn("1 eligible game", home.count.text())
-        self.assertEqual((home.seconds, home.feedback.currentIndex()), (7200, 2))
+        self.assertEqual((home.seconds, home.feedback.currentIndex()), (5400, 2))
         self.assertTrue(home.train.isEnabled())
 
     def test_continue_practice_avoids_the_last_position_when_another_is_available(self):
@@ -555,7 +555,7 @@ class RedesignTests(unittest.TestCase):
         self.addCleanup(home.training.close)
         prompt = confirm.call_args.args[2]
         self.assertIn("1 of 6", prompt)
-        self.assertIn("Shared", prompt)
+        self.assertIn("Shared 15:00", prompt)
         count, settings = self.db.execute("SELECT count, settings FROM sessions").fetchone()
         self.assertEqual((count, json.loads(settings)["requested_count"]), (1, 6))
         attempt = home.training.attempt
@@ -563,7 +563,7 @@ class RedesignTests(unittest.TestCase):
         home.choose_preset("Quick practice")
         home.navigation.button(home.HOME).click()
         home.resume.click()
-        self.assertEqual((home.training.attempt, home.training.seconds, home.training.delayed), (attempt, 7200, 2))
+        self.assertEqual((home.training.attempt, home.training.seconds, home.training.delayed), (attempt, 900, 2))
         home.training.close()
 
     def test_screening_waits_for_background_correction(self):

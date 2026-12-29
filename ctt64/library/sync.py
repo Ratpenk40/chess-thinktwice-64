@@ -97,6 +97,10 @@ def initialize(db: sqlite3.Connection):
         db.execute("ALTER TABLE player_preferences ADD COLUMN strict INTEGER NOT NULL DEFAULT 0")
     if "branches" not in preference_columns:
         db.execute("ALTER TABLE player_preferences ADD COLUMN branches INTEGER NOT NULL DEFAULT 0")
+    if "auto_sync" not in preference_columns:
+        db.execute("ALTER TABLE player_preferences ADD COLUMN auto_sync INTEGER NOT NULL DEFAULT 0")
+    if "last_successful_sync" not in preference_columns:
+        db.execute("ALTER TABLE player_preferences ADD COLUMN last_successful_sync INTEGER")
     if "board_settings" not in preference_columns:
         # Keep existing boards tied to light/dark mode, including players with games only.
         legacy = dict(theme="Automatic", pieces="Classic", size=100)
@@ -148,14 +152,21 @@ def player_preferences(db, player: str) -> dict[str, bool]:
     return dict(dark_mode=bool(dark), strict=bool(strict), branches=bool(branches))
 
 
-def save_preferences(db, player: str, *, dark_mode=None, strict=None, branches=None):
+def sync_preferences(db, player: str):
+    row = db.execute("SELECT auto_sync, last_successful_sync FROM player_preferences WHERE player=?",
+                     (player,)).fetchone()
+    return (bool(row[0]), row[1]) if row else (False, None)
+
+
+def save_preferences(db, player: str, *, dark_mode=None, strict=None, branches=None, auto_sync=None):
     with db:
         db.execute("""
-            INSERT INTO player_preferences(player, dark_mode, strict, branches)
-            VALUES (:player, coalesce(:dark, 0), coalesce(:strict, 0), coalesce(:branches, 0))
+            INSERT INTO player_preferences(player, dark_mode, strict, branches, auto_sync)
+            VALUES (:player, coalesce(:dark, 0), coalesce(:strict, 0), coalesce(:branches, 0), coalesce(:auto_sync, 0))
             ON CONFLICT(player) DO UPDATE SET dark_mode=coalesce(:dark, dark_mode),
-                strict=coalesce(:strict, strict), branches=coalesce(:branches, branches)
-        """, dict(player=player, dark=dark_mode, strict=strict, branches=branches))
+                strict=coalesce(:strict, strict), branches=coalesce(:branches, branches),
+                auto_sync=coalesce(:auto_sync, auto_sync)
+        """, dict(player=player, dark=dark_mode, strict=strict, branches=branches, auto_sync=auto_sync))
 
 
 def board_preferences(db, player: str) -> tuple[dict, dict[str, dict]]:
@@ -350,6 +361,16 @@ def sync_games(db, player, start, stop, progress, cancelled) -> SyncResult:
         status = "failed"
         counts["failed"] += 1
         message = f"Could not read archives ({error}). Check your connection and retry Sync."
+    if status == "complete" and cancelled():
+        status, message = "cancelled", "Cancelled. Completed months were saved."
+    if status == "complete" and not counts["unreadable"] and start <= now < stop:
+        # A manual date range must not jump over a gap in automatic imports.
+        with db:
+            db.execute("""
+                INSERT INTO player_preferences(player, dark_mode, last_successful_sync) VALUES (?, 0, ?)
+                ON CONFLICT(player) DO UPDATE SET last_successful_sync=excluded.last_successful_sync
+                WHERE last_successful_sync IS NULL OR last_successful_sync BETWEEN ? AND excluded.last_successful_sync
+            """, (player, int(now), start))
     totals = ", ".join(f"{counts[key]} {key}" for key in
                        ("new", "existing", "skipped", "unreadable", "failed"))
     return SyncResult(status, f"{message} {totals}.")

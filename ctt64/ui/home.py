@@ -24,7 +24,9 @@ from ctt64.analysis.screen import (
 )
 from ctt64.analysis.statistics import statistics_rows, summarize
 from ctt64.library.sessions import CATEGORIES, LOCAL_PGN, MODES, PHASES, clock_text, draw, eligible, start_session
-from ctt64.library.sync import SyncResult, import_pgn, initialize, player_preferences, save_preferences, sync_games
+from ctt64.library.sync import (
+    SyncResult, import_pgn, initialize, player_preferences, save_preferences, sync_games, sync_preferences,
+)
 from ctt64.training.window import Training
 from .appearance import ASSETS, FullScreenSwitch, ThemeSwitch, apply_theme, board_svg
 from .board_settings import BoardSettings
@@ -46,7 +48,8 @@ class SessionPreset(NamedTuple):
 
 
 QUICK_PRACTICE = SessionPreset(1, "Untimed", 0, 0)
-EXAM = SessionPreset(6, "Shared", 7200, 2)
+SECONDS_PER_POSITION = 15 * 60
+EXAM = SessionPreset(6, "Shared", 6 * SECONDS_PER_POSITION, 2)
 
 
 class ImportThread(QThread):
@@ -61,6 +64,8 @@ class ImportThread(QThread):
     def run(self):
         try:
             with closing(sqlite3.connect(self.path)) as db:
+                if self.path == ":memory:":
+                    initialize(db)
                 self.result = sync_games(db, self.player, *self.dates, self.progress.emit,
                                          self.isInterruptionRequested)
         except sqlite3.Error as error:
@@ -139,7 +144,7 @@ class Home(QWidget):
         selected = db.execute("SELECT player, full_screen FROM selection").fetchone()
         if selected:
             self.player.setCurrentText(selected[0])
-        self.last_player = self.player.currentText()
+        self.last_player = self.player.currentText().strip().casefold()
         self.player.lineEdit().textEdited.connect(self.show_players_if_empty)
         self.player.activated.connect(self.choose_player)
         menu.addWidget(self.player)
@@ -214,6 +219,10 @@ class Home(QWidget):
         self.prepare.clicked.connect(self.toggle_preparation)
         progress.addWidget(self.preparation_label, 1)
         progress.addWidget(self.prepare)
+        self.cancel_sync = QPushButton("Cancel sync")
+        self.cancel_sync.clicked.connect(self.start_sync)
+        self.cancel_sync.hide()
+        progress.addWidget(self.cancel_sync)
         layout.addLayout(progress)
         home = self.pages.widget(self.HOME).widget().layout()
         home.setContentsMargins(0, 4, 0, 0)
@@ -384,6 +393,7 @@ class Home(QWidget):
         self.strict = QCheckBox("Strict calculation · Type moves with a fixed board")
         self.strict.toggled.connect(self.save_player_settings)
         settings.addRow(self.strict)
+        self.size_input.valueChanged.connect(self.update_shared_budget)
         self.mode.currentTextChanged.connect(self.set_budget)
         self.mode.currentTextChanged.connect(self.check_settings)
         for field in [self.size_input, *self.duration]:
@@ -446,6 +456,7 @@ class Home(QWidget):
         if selected:
             self.full_screen.setChecked(bool(selected[1]))
         self.full_screen.toggled.connect(self.remember_player)
+        self.sync_recent()
 
     def choose_preset(self, name, start=False, previous=None):
         preset = self.session_presets[name]
@@ -511,10 +522,16 @@ class Home(QWidget):
             self.player.showPopup()
 
     def choose_player(self, index):
+        if not self.isVisible() or self.closing:
+            return
         if self.player.itemText(index) == self.NEW_PLAYER:
             self.player.setCurrentIndex(self.player.findText(self.last_player))
             self.player.setCurrentText(self.last_player)
             self.add_player()
+        elif self.name != self.last_player:
+            # Only a confirmed switch counts, not typing or reactivating the same item.
+            self.last_player = self.name
+            self.sync_recent()
 
     def add_player(self):
         dialog = QDialog(self, windowTitle="New player")
@@ -547,6 +564,7 @@ class Home(QWidget):
             if self.player.findText(name) < 0:
                 self.player.insertItem(self.player.count() - 1, name)
             self.player.setCurrentText(name)
+            self.last_player = name
             self.navigation.button(self.HOME).click()
             dialog.accept()
             self.sync_button.setFocus()
@@ -574,8 +592,6 @@ class Home(QWidget):
         self.preparation_label.clear()
         self.name = self.player.currentText().strip().casefold()
         self.prepare.setText("Resume screening" if self.name in self.paused_players else "Prepare positions")
-        if self.player.findText(self.name) >= 0:
-            self.last_player = self.name
         self.message.clear()
         preferences = player_preferences(self.db, self.name)
         self.board_settings = BoardSettings(self.db, self.name)
@@ -797,9 +813,15 @@ class Home(QWidget):
         self.set_budget(mode, seconds)
         self.feedback.setCurrentIndex(feedback)
 
+    def update_shared_budget(self):
+        if self.mode.currentText() == "Shared":
+            self.set_budget("Shared")
+
     def set_budget(self, mode, seconds=None):
         if seconds is None:
-            seconds = EXAM.seconds if mode == "Shared" else 1200
+            seconds = SECONDS_PER_POSITION
+            if mode == "Shared":
+                seconds *= self.size_input.value()
         hours, rest = divmod(seconds, 3600)
         for field, value in zip(self.duration, (hours, rest // 60, rest % 60)):
             field.setEnabled(mode != "Untimed")
@@ -825,7 +847,9 @@ class Home(QWidget):
         accepted = dialog.exec()
         dialog.deleteLater()
         self.refresh()
-        if accepted:
+        if accepted and dialog.sync_requested:
+            self.sync_recent(manual=True)
+        elif accepted:
             self.prepare_positions()
         else:
             self.auto_prepare()
@@ -947,6 +971,7 @@ class Home(QWidget):
                 continue
             if self.player.findText(LOCAL_PGN) < 0:
                 self.player.insertItem(self.player.count() - 1, LOCAL_PGN)
+            self.last_player = LOCAL_PGN
             if self.name == LOCAL_PGN:
                 self.change_player()
             else:
@@ -1067,17 +1092,34 @@ class Home(QWidget):
                        self.cancel, self.pages.widget(self.NEW_SESSION), self.pages.widget(self.HISTORY)):
             widget.setEnabled(not busy)
         self.sync_button.setText("Cancel" if busy else "Sync")
+        self.cancel_sync.setVisible(busy and self.pages.currentIndex() != self.HOME)
+        if busy:
+            self.sync_button.setEnabled(True)
+            self.cancel_sync.setEnabled(True)
 
-    def start_sync(self):
+    def sync_recent(self, *, manual=False):
+        if self.worker or not self.name or self.name == LOCAL_PGN:
+            return
+        enabled, last = sync_preferences(self.db, self.name)
+        if manual or enabled:
+            if last is None:
+                last, = self.db.execute("SELECT max(end_time) FROM games WHERE player=?", (self.name,)).fetchone()
+            today = date.today()
+            first = min(date.fromtimestamp(last), today).isoformat() if last else ""
+            self.start_sync(dates=date_range(first, today.isoformat()))
+
+    def start_sync(self, *, dates=None):
         if self.worker:
             self.worker.requestInterruption()
             self.sync_button.setEnabled(False)
+            self.cancel_sync.setEnabled(False)
             self.message.setText("Stopping after the current request…")
             return
         self.remember_player()
         self.pause_preparation()
+        self.last_player = self.name
         self.set_syncing(True)
-        self.worker = ImportThread(self.path, self.name, self.dates)
+        self.worker = ImportThread(self.path, self.name, dates or self.dates)
         self.worker.progress.connect(self.message.setText)
         self.worker.finished.connect(self.finish_sync)
         self.worker.start()
@@ -1122,10 +1164,14 @@ class Home(QWidget):
                     if any(others.values()):
                         games = others
                 selected = draw(games, count, labels=self.labels, weights=self.weights)
+                mode = self.mode.currentText()
+                seconds = self.seconds
                 if len(selected) < count:
-                    clock = self.mode.currentText()
-                    if clock != "Untimed":
-                        clock += " " + clock_text(clock, self.seconds, 0, 0)
+                    if mode == "Shared" and seconds == count * SECONDS_PER_POSITION:
+                        seconds = len(selected) * SECONDS_PER_POSITION
+                    clock = mode
+                    if mode != "Untimed":
+                        clock += " " + clock_text(mode, seconds, 0, 0)
                     answer = QMessageBox.question(self, "Shorter session",
                         f"Found {len(selected)} of {count} positions from distinct games.\n"
                         f"{clock} · {self.feedback.currentText()}\n\n"
@@ -1143,8 +1189,7 @@ class Home(QWidget):
                     for game, ply in selected:
                         score, category = self.scores[game, ply]
                         snapshot["screening"].append(dict(game_id=game, ply=ply, score=score, category=category))
-                attempt = start_session(self.db, selected, self.mode.currentText(), self.seconds,
-                                        self.feedback.currentIndex(), snapshot)
+                attempt = start_session(self.db, selected, mode, seconds, self.feedback.currentIndex(), snapshot)
             self.open_attempt(attempt)
         except sqlite3.Error as error:
             self.message.setText(f"Could not open training: {error}")

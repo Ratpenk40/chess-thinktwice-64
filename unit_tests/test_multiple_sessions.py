@@ -129,7 +129,7 @@ class MultipleSessionTests(unittest.TestCase):
         self.assertEqual(reopened.draft, first)
         self.assertEqual(reopened.size_input.value(), 2)
         self.assertEqual(reopened.feedback.currentIndex(), 2)
-        self.assertEqual(reopened.seconds, 7200)
+        self.assertEqual(reopened.seconds, 1800)
         reopened.train.click()
         self.assertEqual(reopened.training.cards[0].reason.text(), "Resume this decision")
         reopened.training.close()

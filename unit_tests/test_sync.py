@@ -11,10 +11,11 @@ from urllib.error import HTTPError, URLError
 import chess
 from PySide6.QtWidgets import QApplication, QComboBox, QDialog, QLabel, QMessageBox, QPlainTextEdit
 
+from ctt64.analysis.screen import Screen
 from ctt64.ui.home import Home, date_range
 from ctt64.training.decision import context, game_heading, load, position, save
 from ctt64.library.sessions import LOCAL_PGN, draw, eligible, start_session
-from ctt64.library.sync import import_pgn, initialize, sync, sync_games
+from ctt64.library.sync import import_pgn, initialize, save_preferences, sync, sync_games, sync_preferences
 
 
 JAN = "https://api.chess.com/pub/player/alice/games/2024/01"
@@ -42,6 +43,158 @@ class SyncTests(unittest.TestCase):
     def run_sync(self, *responses, dates=ALL, player=" Alice ", cancel=lambda: False):
         self.fetch.side_effect = responses
         return sync(self.db, player, *dates, Mock(), cancel)
+
+    def test_auto_sync_is_opt_in_per_player_and_cancel_discards_changes(self):
+        app = QApplication.instance() or QApplication(["test", "-platform", "offscreen"])
+        home = Home(self.db, ":memory:")
+        self.addCleanup(home.close)
+        home.player.setCurrentText("Alice")
+        settings = Screen(home)
+        self.assertFalse(settings.auto_sync.isChecked())
+        settings.auto_sync.setChecked(True)
+        settings.accept()
+        home.dark_mode.toggle()
+        settings = Screen(home)
+        self.assertTrue(settings.auto_sync.isChecked())
+        settings.auto_sync.setChecked(False)
+        settings.reject()
+        self.assertTrue(Screen(home).auto_sync.isChecked())
+        home.player.setCurrentText("bob")
+        self.assertFalse(Screen(home).auto_sync.isChecked())
+        home.player.setCurrentText(LOCAL_PGN)
+        self.assertFalse(Screen(home).auto_sync.isEnabled())
+        self.fetch.assert_not_called()
+
+    def test_only_successful_sync_through_today_advances_the_saved_time(self):
+        with patch("ctt64.library.sync.datetime", wraps=datetime) as clock:
+            clock.now.return_value = datetime.fromtimestamp(DAY, timezone.utc)
+            self.run_sync([JAN], [game("a")])
+        self.assertEqual(sync_preferences(self.db, "alice"), (False, DAY))
+        self.assertEqual(sync_preferences(self.db, "bob"), (False, None))
+        self.run_sync([JAN], [game("a")], dates=date_range("", "2024-01-20"))
+        self.run_sync([JAN], URLError("offline"))
+        self.run_sync([JAN], cancel=lambda: True)
+        self.run_sync([JAN], [game("bad", pgn="not a game")])
+        self.assertEqual(sync_preferences(self.db, "alice"), (False, DAY))
+
+    def open_saved_home(self):
+        self.app = QApplication.instance() or QApplication(["test", "-platform", "offscreen"])
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        path = Path(folder.name) / "ctt64.db"
+        db = sqlite3.connect(path)
+        self.addCleanup(db.close)
+        self.db.backup(db)
+        home = Home(db, path)
+        self.addCleanup(home.close)
+        home.show()
+        return home
+
+    def test_startup_rechecks_last_sync_day_and_imports_new_games_once(self):
+        save_preferences(self.db, "alice", auto_sync=True)
+        with patch("ctt64.library.sync.datetime", wraps=datetime) as clock:
+            clock.now.return_value = datetime.fromtimestamp(DAY, timezone.utc)
+            self.run_sync([JAN], [game("original")])
+        self.fetch.side_effect = [
+            [JAN.replace("2024/01", "2023/12"), JAN, FEB],
+            [game("older", end_time=DAY - 2 * 86400), game("original"),
+             game("late", end_time=DAY - 60), game("evening", end_time=DAY + 60)],
+            [game("next", end_time=DAY + 31 * 86400)],
+        ]
+        home = self.open_saved_home()
+        self.assertIsNotNone(home.worker)
+        self.assertTrue(home.worker.wait(5000))
+        self.app.processEvents()
+        self.assertIsNone(home.worker)
+        self.assertEqual([row[0] for row in home.db.execute("SELECT game_key FROM games ORDER BY id")],
+                         ["original", "late", "evening", "next"])
+        self.assertIn("3 new, 1 existing", home.message.text())
+        self.assertGreater(sync_preferences(home.db, "alice")[1], DAY)
+        home.hide()
+        home.show()
+        self.app.processEvents()
+        self.fetch.side_effect = [[]]
+        home.player.activated.emit(home.player.currentIndex())
+        if home.worker:
+            self.assertTrue(home.worker.wait(5000))
+            self.app.processEvents()
+        self.assertEqual(self.fetch.call_count, 5)
+
+    def test_switch_syncs_from_latest_local_game_without_using_training_dates(self):
+        day = date.fromtimestamp(DAY).isoformat()
+        self.run_sync([JAN], [game("first")], dates=date_range(day, day))
+        save_preferences(self.db, "alice", auto_sync=True)
+        save_preferences(self.db, "bob")
+        with self.db:
+            self.db.execute("INSERT INTO selection(id, player) VALUES (1, 'bob')")
+        home = self.open_saved_home()
+        home.last.setText("2023-12-01")
+        home.player.lineEdit().setText("alice")
+        self.assertIsNone(home.worker)
+        self.fetch.side_effect = [[JAN], [game("old", end_time=DAY - 3 * 86400), game("new", end_time=DAY + 60)]]
+        index = home.player.findText("alice")
+        home.player.setCurrentIndex(index)
+        home.player.activated.emit(index)
+        self.assertIsNotNone(home.worker)
+        self.assertTrue(home.worker.wait(5000))
+        self.app.processEvents()
+        self.assertIsNone(home.worker)
+        self.assertEqual(home.last.text(), "2023-12-01")
+        self.assertEqual(home.db.execute("SELECT game_key FROM games ORDER BY id").fetchall(), [("first",), ("new",)])
+        index = home.player.findText("bob")
+        home.player.setCurrentIndex(index)
+        home.player.activated.emit(index)
+        self.assertIsNone(home.worker)
+
+    def test_sync_now_imports_through_today_without_enabling_auto_sync(self):
+        save_preferences(self.db, "alice")
+        home = self.open_saved_home()
+        home.last.setText("2023-12-01")
+        self.fetch.side_effect = [[JAN], [game("first")]]
+
+        def sync_now(dialog):
+            dialog.sync_now.click()
+            return dialog.result()
+
+        with patch.object(Screen, "exec", sync_now):
+            home.configure()
+        self.assertTrue(home.worker.wait(5000))
+        self.app.processEvents()
+        self.assertIn("1 new", home.message.text())
+        enabled, last = sync_preferences(home.db, "alice")
+        self.assertFalse(enabled)
+        self.assertIsNotNone(last)
+        self.assertEqual(home.last.text(), "2023-12-01")
+
+    def test_player_switch_can_be_cancelled_from_history_during_last_request(self):
+        save_preferences(self.db, "alice")
+        save_preferences(self.db, "bob", auto_sync=True)
+        home = self.open_saved_home()
+        home.navigation.button(home.HISTORY).click()
+        started, release = Event(), Event()
+
+        def fetch(url, key):
+            if key == "archives":
+                return [JAN]
+            started.set()
+            release.wait(5)
+            return [game("a")]
+
+        self.fetch.side_effect = fetch
+        index = home.player.findText("bob")
+        home.player.setCurrentIndex(index)
+        home.player.activated.emit(index)
+        try:
+            self.assertTrue(started.wait(5))
+            self.assertTrue(home.cancel_sync.isVisible())
+            home.cancel_sync.click()
+        finally:
+            release.set()
+            self.assertTrue(home.worker.wait(5000))
+            self.app.processEvents()
+        self.assertIn("Cancelled", home.message.text())
+        self.assertFalse(home.cancel_sync.isVisible())
+        self.assertEqual(sync_preferences(home.db, "bob"), (True, None))
 
     def test_excluding_a_game_survives_sync_and_keeps_other_games_and_answers(self):
         from ctt64.library.sessions import set_games_excluded
