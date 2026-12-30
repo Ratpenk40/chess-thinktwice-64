@@ -1,0 +1,192 @@
+---
+title: "Can you replay every variation tomorrow?"
+subtitle: "SQLite and test-driven development · sqlite/001"
+format:
+  html:
+    embed-resources: true
+    toc: true
+---
+
+## What counts as an answer?
+
+Imagine a future metric asks whether you anticipated a particular reply from Black. Stockfish can find strong replies today. Only your original answer can tell us which ones you wrote down.
+
+**Goal.** Write one test that submits a complete answer, closes the database, reopens it and replays every entered variation from the right position. We will use the actual CTT64 storage functions with a disposable game. The replay function is a teaching example.
+
+The imported game went `1. e4 e5 2. Bc4 Nf6`. Pause after `1...e5`. White played `Bc4` in the game but chooses `Nf3` in training.
+
+```text
+After 1. e4 e5 (White to move)
+├── Nf3  final decision
+│   └── Nc6
+│       ├── Bb5  "Pressure on c6"
+│       └── Bc4  "Aim at f7"
+└── d4   alternative
+    └── exd4
+        └── Qxd4 "Recapture"
+```
+
+**Predict before reading on.** If we keep only one continuation per first reply, which information might disappear?
+
+There is one attempt, two candidates and three entered lines. Both lines under `Nf3` start with `Nc6`. A dictionary keyed just by that reply would overwrite one line. An ordered list can keep both, with a different comment for each. The tree shows common moves once for readability.
+
+## From Submit to SQLite
+
+Think of a SQLite table as a collection of rows stored in a file. Each row in `attempts` represents one attempt. A later attempt at the same position has its own ID.
+
+| Question | Where CTT64 gets the answer |
+|---|---|
+| Which position did I face? | `attempts.game_id` identifies the game's PGN (record of the game). `ply` tells us where to stop replaying it. One ply is one turn by one side. Here two plies have been played. |
+| What did I submit? | `attempts.candidates` holds JSON text encoding an ordered list. Each candidate has a move, a final flag, a reason and a list of pairs containing continuation text and a comment. |
+| What did the engine conclude? | `reports` holds analysis separately. The test needs no engine report. |
+
+In ordinary ranked training, `Training.persist` collects each card's `answer()`. The first candidate is the final decision. Older answers can have another final selection, so preserve the flag. Each continuation starts **after** its candidate.
+
+`start_session` already created a draft row. On submission, `save` validates the moves and uses an SQL `UPDATE` to change that row. Here is a simplified illustration of the write and read, omitting the application's other columns and checks.
+
+```sql
+UPDATE attempts SET candidates = ? WHERE id = ? AND status = 'draft';
+SELECT candidates FROM attempts WHERE id = ?;
+```
+
+Python supplies the values for the question marks. `json.dumps(answer)` converts the nested Python lists and dictionaries into one text value. On the way back, `json.loads` reconstructs them. The list order preserves rank and line order. SQLite stores this text without knowing chess rules.
+
+The application's `with db:` commits the update on successful exit. A commit makes the write visible to the next connection. The test uses `closing(...)` separately to close each connection. A read on the original connection could see an uncommitted write and give us false confidence.
+
+## Write the test first
+
+Test-driven development (TDD) starts by describing the outcome in code. The storage functions already exist. We will build a small reader called `replay` that a future metric could use. We want to see exactly where a failure occurs.
+
+1. Check that the submitted answer survives a round trip through the file. `deepcopy` keeps an independent expected value in case the input changes during submission.
+2. Check the actual paths. `Nf3` is standard algebraic notation (SAN). The equivalent coordinate move in UCI notation here is `g1f3`. Writing the expected coordinates by hand gives us a check independent of the reader.
+
+Read the test first. The run instructions below pair it with each implementation.
+
+```python
+import sqlite3
+from contextlib import closing
+from copy import deepcopy
+from pathlib import Path
+from tempfile import TemporaryDirectory
+
+from ctt64.library.sessions import start_session
+from ctt64.library.sync import import_pgn, initialize
+from ctt64.training.decision import load, position, save
+
+
+def test_reopen():
+    answer = [
+        dict(move="Nf3", final=True, reason="Attack e5", lines=[
+            ["Nc6 Bb5", "Pressure on c6"],
+            ["Nc6 Bc4", "Aim at f7"],
+        ]),
+        dict(move="d4", final=False, reason="Open the centre", lines=[
+            ["exd4 Qxd4", "Recapture"],
+        ]),
+    ]
+    expected = deepcopy(answer)
+    with TemporaryDirectory() as folder:
+        path = Path(folder) / "practice.db"
+        with closing(sqlite3.connect(path)) as db:
+            initialize(db)
+            import_pgn(db, "1. e4 e5 2. Bc4 Nf6 *", black=False)
+            game_id, = db.execute("SELECT id FROM games").fetchone()
+            attempt = start_session(db, [(game_id, 2)], "Untimed", 0, 0,
+                                    settings={"ranked": True})
+            assert save(db, attempt, answer, 12, "submitted")
+
+        with closing(sqlite3.connect(path)) as db:
+            root = position(db, attempt)
+            restored, _, status = load(db, attempt)
+
+    assert status == "submitted"
+    assert [m.uci() for m in root.move_stack] == ["e2e4", "e7e5"]
+    assert restored == expected
+    print("Position and complete answer recovered.")
+    paths = replay(root, restored)
+    assert paths == [
+        "g1f3 b8c6 f1b5",
+        "g1f3 b8c6 f1c4",
+        "d2d4 e5d4 d1d4",
+    ], paths
+    print("All three variations replayed.")
+
+
+test_reopen()
+```
+
+The example imports one synthetic game, so the query for its ID has exactly one result. In `(game_id, 2)`, the second value identifies the position after Black's first move. `12` is the synthetic thinking time in seconds. Closing and reopening a temporary **file** lets us check persistence. A fresh `:memory:` connection would start with an empty database.
+
+## Red · a reader that loses information
+
+Try returning just the candidate moves. This deliberately incomplete reader exists only in this lesson.
+
+```python
+def replay(root, candidates):
+    return [root.parse_san(c["move"]).uci() for c in candidates]
+```
+
+The first checks pass. The last assertion fails with `AssertionError: ['g1f3', 'd2d4']`. The two moves are legal and the final decision is correct. We still lost all three continuations in the reader. A test of the final move alone would have passed.
+
+## Green · replay each continuation independently
+
+Keep the test unchanged. Play each candidate once, then copy the position after it for every continuation. A candidate with no written continuation still contributes its own move.
+
+```python
+def replay(root, candidates):
+    paths = []
+    for candidate in candidates:
+        if not candidate["move"].strip():
+            continue
+        after = root.copy()
+        first = after.push_san(candidate["move"].strip()).uci()
+        lines = [text for text, note in candidate["lines"] if text.strip()]
+        for text in lines:
+            branch = after.copy()
+            moves = [first]
+            for token in text.split():
+                moves.append(branch.push_san(token).uci())
+            paths.append(" ".join(moves))
+        if not lines:
+            paths.append(first)
+    return paths
+```
+
+Trace the two copies. `after` always starts from the original decision. `branch` always starts from the board just after the candidate. Otherwise the second `Nc6` would be attempted on the board left by `Nc6 Bb5`.
+
+The test now prints both success messages. The complete answer still contains the comments and ranks. The coordinate paths are a derived view for calculations. We can change that view later.
+
+## Run both versions
+
+From the repository root in PowerShell, run the following after reviewing the three Python blocks above. This extracts the test and both readers from this file. Each run uses a new temporary directory that Python removes on exit. The first run should fail at the paths assertion. The second should pass.
+
+```powershell
+$lesson = Get-Content -Raw -Encoding UTF8 docs/learning/sqlite/001-recovering-a-move.qmd
+$blocks = [regex]::Matches($lesson, '(?ms)^```python\r?\n(.*?)^```')
+$test = $blocks[0].Groups[1].Value
+$red = $blocks[1].Groups[1].Value
+$green = $blocks[2].Groups[1].Value
+$red + $test | .\.venv\Scripts\python.exe -B -
+$green + $test | .\.venv\Scripts\python.exe -B -
+```
+
+You can also put either reader above the test in a Python editor and run them together from the project root. The Quarto document displays the code without executing it.
+
+## What this establishes
+
+With this example, the stored game, ply and submitted candidate list are enough to rebuild all three paths without Stockfish. A later calculation can decide how to count shared moves. CTT64's continuation metrics count identical prefixes once per attempt. Storage keeps both lines intact.
+
+The test begins with the answer a form would supply. It cannot catch a line lost in the editor before submission, recover erased drafts, guarantee future database migrations, or prove that reports refresh after an update. A new metric that needs time spent on each variation would need additional observations. Reproducing an old evaluation may also require the original engine and settings.
+
+## Your turn
+
+Add a third continuation to `Nf3` in the example, `["Nc6 d4", "Challenge the centre"]`. Leave the original two lines in place.
+
+**What exact string would you add to the expected paths, and where would you put it?** Predict the result before running the test. Then explain why checking only the number of paths could miss a bug.
+
+## Evidence and sources
+
+- Verified with Python 3.9.21, SQLite 3.45.3 and chess 1.11.2. The first reader returned two single moves and failed. The second passed with all three paths. The exercise is left for the learner.
+- Follow the form in `ctt64/training/window.py` (`Training.persist`) and `ctt64/training/candidate.py` (`Candidate.answer`). The schema is in `ctt64/library/sync.py` (`initialize`). See `ctt64/training/decision.py` for `save`, `load` and `position`.
+- Compare the reader with `Analysis.correction` in `ctt64/analysis/engine.py`. See `GLOSSARY.md` under Answers and feedback and `doc/METRICS.md` for the shared-prefix rule. Paths are relative to the repository root.
+- [Python 3.9 SQLite connections and transactions](https://docs.python.org/3.9/library/sqlite3.html#connection-objects), [Python JSON encoding and decoding](https://docs.python.org/3.9/library/json.html), [python-chess move parsing](https://python-chess.readthedocs.io/en/latest/core.html#chess.Board.push_san).

@@ -2,3 +2,15 @@
 __pycache__/
 ctt64.db*
 /previews
+.agents/skills/teach-me
+
+# Generated learning materials
+docs/learning/**/*.html
+docs/learning/**/*_files/
+docs/learning/**/.quarto/
+
+docs/learning/PROFILE.md
+docs/learning/**/progress.md
+
+.teach-me-path
+assets/*.png
