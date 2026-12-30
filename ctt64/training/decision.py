@@ -5,7 +5,7 @@ from datetime import date
 
 import chess.pgn
 
-from ctt64.library.sessions import LOCAL_PGN
+from ctt64.library.collections import is_local
 from ctt64.library.sync import export_pgn
 
 
@@ -15,7 +15,7 @@ def game_heading(db, attempt: int) -> str:
         FROM games JOIN attempts ON games.id=game_id WHERE attempts.id=?
     """, (attempt,)).fetchone()
     headers = chess.pgn.read_headers(io.StringIO(export_pgn(db, game_id)))
-    if player == LOCAL_PGN:
+    if is_local(player):
         side = "Black" if black else "White"
         player = headers.get(side, "?")
         if player == "?":

@@ -11,10 +11,11 @@ import chess.pgn
 from PySide6.QtCore import QAbstractTableModel, Qt
 from PySide6.QtWidgets import (
     QComboBox, QDialog, QHBoxLayout, QHeaderView, QLabel, QLineEdit, QMessageBox, QPushButton,
-    QTableView, QVBoxLayout,
+    QInputDialog, QTableView, QVBoxLayout,
 )
 
-from ctt64.library.sessions import LOCAL_PGN, set_games_excluded
+from ctt64.library.collections import collection_name, delete_collection, is_local, move_games, rename_collection
+from ctt64.library.sessions import set_games_excluded
 from ctt64.library.pgn import corrected_pgn
 from ctt64.library.sync import edit_game, export_pgn
 from .pgn import PgnDialog
@@ -42,7 +43,7 @@ class GameRows(QAbstractTableModel):
 
     def reload(self, db, player):
         self.games = []
-        zone = timezone.utc if player == LOCAL_PGN else None
+        zone = timezone.utc if is_local(player) else None
         games = db.execute("""
             SELECT id, end_time, opponent, black, opening, time_control, excluded, pgn, time_class, edits
             FROM games WHERE player=? ORDER BY id DESC
@@ -107,6 +108,7 @@ class Games(QDialog):
         super().__init__(parent)
         self.db = db
         self.player = player
+        self.deleted = False
         self.setWindowTitle("Games")
         available = self.screen().availableGeometry()
         self.resize(min(1080, available.width() - 40), min(680, available.height() - 65))
@@ -119,7 +121,8 @@ class Games(QDialog):
         layout = QVBoxLayout(self)
         layout.setContentsMargins(20, 16, 20, 16)
         layout.setSpacing(12)
-        layout.addWidget(QLabel(f"Games   ·   {player}", objectName="heading", textFormat=Qt.PlainText))
+        self.heading = QLabel(f"Games   ·   {collection_name(db, player)}", objectName="heading", textFormat=Qt.PlainText)
+        layout.addWidget(self.heading)
         layout.addWidget(QLabel("Exclude games from future training. Your drafts and history stay intact. "
                                 "Use Ctrl or Shift to select several games.", objectName="muted", wordWrap=True))
         self.speeds = TimeClasses(db)
@@ -168,9 +171,20 @@ class Games(QDialog):
         self.exclude.clicked.connect(lambda: self.set_excluded(True))
         self.restore.clicked.connect(lambda: self.set_excluded(False))
         self.edit = QPushButton("Edit game information")
-        self.edit.setVisible(player == LOCAL_PGN)
+        self.edit.setVisible(is_local(player))
         self.edit.clicked.connect(self.edit_game)
         filters.addWidget(self.edit)
+        self.move_games = QPushButton("Move games…")
+        if is_local(player):
+            manage = QHBoxLayout()
+            self.rename = QPushButton("Rename collection…")
+            self.remove = QPushButton("Delete empty collection")
+            self.rename.clicked.connect(self.rename_local)
+            self.remove.clicked.connect(self.delete_local)
+            self.move_games.clicked.connect(self.move_selected)
+            for button in (self.move_games, self.rename, self.remove):
+                manage.addWidget(button)
+            layout.addLayout(manage)
         close = QPushButton("Done", objectName="primary")
         close.clicked.connect(self.accept)
         actions.addWidget(close)
@@ -189,6 +203,7 @@ class Games(QDialog):
     def update_actions(self):
         selected = self.selected_games()
         self.edit.setEnabled(len(selected) == 1)
+        self.move_games.setEnabled(bool(selected))
         self.exclude.setEnabled(any(game.fields[6] == "Included" for game in selected))
         self.restore.setEnabled(any(game.fields[6] == "Excluded" for game in selected))
         if not self.model.games:
@@ -197,6 +212,43 @@ class Games(QDialog):
             self.count.setText("No matches. Try another search or filter.")
         else:
             self.count.setText(f"{len(self.model.rows)} of {len(self.model.games)} games  ·  {len(selected)} selected")
+
+    def rename_local(self):
+        name, ok = QInputDialog.getText(self, "Rename collection", "Name", text=collection_name(self.db, self.player))
+        if ok:
+            try:
+                rename_collection(self.db, self.player, name)
+                self.heading.setText(f"Games   ·   {name.strip()}")
+            except (ValueError, sqlite3.Error) as error:
+                QMessageBox.warning(self, "Cannot rename collection", str(error))
+
+    def delete_local(self):
+        name = collection_name(self.db, self.player)
+        if QMessageBox.question(self, "Delete empty collection", f"Delete {name} and its preferences?",
+                                QMessageBox.Yes | QMessageBox.No, QMessageBox.No) != QMessageBox.Yes:
+            return
+        try:
+            delete_collection(self.db, self.player)
+        except (ValueError, sqlite3.Error) as error:
+            QMessageBox.warning(self, "Cannot delete collection", str(error))
+            return
+        self.deleted = True
+        self.accept()
+
+    def move_selected(self):
+        targets = dict(self.db.execute("SELECT name,player FROM local_collections WHERE player!=? ORDER BY folded",
+                                       (self.player,)))
+        if not targets:
+            QMessageBox.information(self, "Move games", "Create another local collection on Home first.")
+            return
+        name, ok = QInputDialog.getItem(self, "Move games", "Destination (history stays here)",
+                                        list(targets), 0, False)
+        if ok:
+            try:
+                move_games(self.db, self.player, targets[name], [g.id for g in self.selected_games()])
+                self.reload()
+            except (ValueError, sqlite3.Error) as error:
+                QMessageBox.warning(self, "Cannot move games", str(error))
 
     def edit_game(self):
         game_id = self.selected_games()[0].id

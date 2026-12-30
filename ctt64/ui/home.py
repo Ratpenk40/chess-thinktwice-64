@@ -13,7 +13,7 @@ from PySide6.QtGui import QPixmap, QShortcut
 from PySide6.QtSvgWidgets import QSvgWidget
 from PySide6.QtWidgets import (
     QButtonGroup, QCheckBox, QComboBox, QDialog, QDialogButtonBox, QFileDialog, QFormLayout,
-    QFrame, QHBoxLayout, QLabel, QLineEdit, QMessageBox, QPushButton, QSpinBox,
+    QFrame, QHBoxLayout, QInputDialog, QLabel, QLineEdit, QMessageBox, QPushButton, QSpinBox,
     QScrollArea, QStackedWidget, QVBoxLayout, QWidget,
 )
 
@@ -24,6 +24,7 @@ from ctt64.analysis.screen import (
     DEFAULT_BOUNDS, Screen, comparison_running, filter_pool, preparation_order, screening_counts,
 )
 from ctt64.analysis.statistics import statistics_rows, summarize
+from ctt64.library.collections import create_collection, destination, is_local
 from ctt64.library.sessions import CATEGORIES, LOCAL_PGN, MODES, PHASES, clock_text, draw, eligible, start_session
 from ctt64.library.sync import (
     SyncResult, import_games, import_pgn, initialize, player_preferences, save_preferences, sync_games, sync_preferences,
@@ -137,23 +138,17 @@ class Home(QWidget):
         self.player.setAccessibleName("Player")
         self.player.setToolTip("Choose a player or type a username (Ctrl+L)")
         QShortcut("Ctrl+L", self.player, activated=self.player.setFocus)
-        players = db.execute("""SELECT player FROM games
-                                UNION SELECT player FROM player_preferences WHERE player != ''
-                                ORDER BY player""")
-        self.player.addItems([row[0] for row in players])
-        self.player.addItem(self.NEW_PLAYER)
-        if self.player.count() == 1:
-            self.player.setCurrentIndex(-1)
         selected = db.execute("SELECT player, full_screen FROM selection").fetchone()
-        if selected:
-            self.player.setCurrentText(selected[0])
-        self.last_player = self.player.currentText().strip().casefold()
+        self.load_players(selected[0] if selected else None)
         self.player.lineEdit().textEdited.connect(self.show_players_if_empty)
         self.player.activated.connect(self.choose_player)
         menu.addWidget(self.player)
         new_player = QPushButton(self.NEW_PLAYER, objectName="newPlayer")
         new_player.clicked.connect(self.add_player)
         menu.addWidget(new_player)
+        self.create_local = QPushButton("+ New collection")
+        self.create_local.clicked.connect(self.add_collection)
+        menu.addWidget(self.create_local)
         menu.addSpacing(10)
         self.navigation = QButtonGroup(self)
         self.pages = QStackedWidget()
@@ -526,6 +521,31 @@ class Home(QWidget):
         if target.isVisible():
             target.setFocus()
 
+    def load_players(self, selected):
+        self.player.blockSignals(True)
+        self.player.clear()
+        self.local_labels = {}
+        players = self.db.execute("""SELECT player FROM games
+            UNION SELECT player FROM player_preferences WHERE player != '' ORDER BY player""")
+        for player, in players:
+            if not is_local(player):
+                self.player.addItem(player)
+        for key, name in self.db.execute("SELECT player, name FROM local_collections ORDER BY folded"):
+            label = LOCAL_PGN if key == LOCAL_PGN and name == "Local PGN" else f"PGN · {name}"
+            self.local_labels[key] = label
+            self.player.addItem(label, key)
+        self.player.addItem(self.NEW_PLAYER)
+        if self.player.count() == 1:
+            self.player.setCurrentIndex(-1)
+        if selected:
+            self.player.setCurrentText(self.local_labels.get(selected, selected))
+        self.last_player = self.player_key()
+        self.player.blockSignals(False)
+
+    def player_key(self):
+        text = self.player.currentText().strip()
+        return self.player.itemData(self.player.findText(text)) or text.casefold()
+
     def show_players_if_empty(self, text):
         if not text:
             self.player.showPopup()
@@ -534,13 +554,28 @@ class Home(QWidget):
         if not self.isVisible() or self.closing:
             return
         if self.player.itemText(index) == self.NEW_PLAYER:
-            self.player.setCurrentIndex(self.player.findText(self.last_player))
-            self.player.setCurrentText(self.last_player)
+            previous = self.local_labels.get(self.last_player, self.last_player)
+            self.player.setCurrentIndex(self.player.findText(previous))
+            self.player.setCurrentText(previous)
             self.add_player()
         elif self.name != self.last_player:
             # Only a confirmed switch counts, not typing or reactivating the same item.
             self.last_player = self.name
             self.sync_recent()
+
+    def add_collection(self):
+        name, ok = QInputDialog.getText(self, "New local collection", "Collection name")
+        if not ok:
+            return
+        try:
+            key = create_collection(self.db, name)
+        except (ValueError, sqlite3.Error) as error:
+            QMessageBox.warning(self, "Cannot create collection", str(error))
+            return
+        self.load_players(key)
+        self.change_player()
+        self.navigation.button(self.HOME).click()
+        self.remember_player()
 
     def add_player(self):
         dialog = QDialog(self, windowTitle="New player")
@@ -560,7 +595,8 @@ class Home(QWidget):
         add.setDefault(True)
         add.setEnabled(False)
         username.textChanged.connect(lambda text: add.setEnabled(
-            text.strip().casefold() not in ("", ".", "..", LOCAL_PGN, self.NEW_PLAYER.casefold())))
+            text.strip().casefold() not in ("", ".", "..", self.NEW_PLAYER.casefold())
+            and not is_local(text.strip().casefold()) and not text.strip().casefold().startswith("pgn · ")))
         layout.addWidget(buttons)
 
         def accept():
@@ -599,7 +635,7 @@ class Home(QWidget):
         self.pause_preparation()
         self.sync_button.setText("Sync")
         self.preparation_label.clear()
-        self.name = self.player.currentText().strip().casefold()
+        self.name = self.player_key()
         self.prepare.setText("Resume screening" if self.name in self.paused_players else "Prepare positions")
         self.message.clear()
         preferences = player_preferences(self.db, self.name)
@@ -665,7 +701,7 @@ class Home(QWidget):
         first = self.history.currentData()
         label = self.history.currentText()
         answer = QMessageBox.question(
-            self, "Delete session", f"Are you sure you want to delete this session for {self.name}?\n\n{label}\n\n"
+            self, "Delete session", f"Are you sure you want to delete this session for {self.player.currentText()}?\n\n{label}\n\n"
             "This permanently deletes its answers, times and reports and updates your statistics. "
             "Your games and flags will stay.",
             QMessageBox.Yes | QMessageBox.No, QMessageBox.No)
@@ -734,7 +770,7 @@ class Home(QWidget):
         self.sessions.blockSignals(False)
         games, = self.db.execute("SELECT count(*) FROM games WHERE player=?", (self.name,)).fetchone()
         drafts = self.sessions.count() - 1
-        self.first_practice = bool(games and self.name != LOCAL_PGN and not drafts and not self.past_sessions)
+        self.first_practice = bool(games and not is_local(self.name) and not drafts and not self.past_sessions)
         self.discovery.setVisible(self.first_practice)
         self.quick.setEnabled(not self.first_practice)
         self.sample_card.setVisible(not games)
@@ -743,7 +779,9 @@ class Home(QWidget):
         if self.pages.currentIndex() == self.HOME:
             self.heading.setText("Home" if games else "Would you play the same move again?")
         self.game_count = games
-        if not games and self.name:
+        if not games and is_local(self.name):
+            self.library.setText("Paste a PGN or import a PGN file into this collection.")
+        elif not games and self.name:
             self.library.setText("Choose Sync on Home to import your games from Chess.com, or paste a PGN.")
         elif not games:
             self.library.setText("Choose + New player to add a Chess.com username, or paste a PGN.")
@@ -799,7 +837,7 @@ class Home(QWidget):
 
     def cancel_session(self):
         answer = QMessageBox.question(
-            self, "Cancel session", f"End {self.sessions.currentText()} for {self.name}?\n"
+            self, "Cancel session", f"End {self.sessions.currentText()} for {self.player.currentText()}?\n"
             "You won’t be able to resume it. "
             "Saved answers and drafts will remain in history. Screened positions will stay available.",
             QMessageBox.Yes | QMessageBox.No, QMessageBox.No)
@@ -850,8 +888,15 @@ class Home(QWidget):
         dialog = Games(self, self.db, self.name)
         dialog.exec()
         dialog.deleteLater()
-        self.speeds.load(self.name)
-        self.refresh()
+        if is_local(self.name):
+            opening = self.opening.currentText()
+            self.load_players(None if dialog.deleted else self.name)
+            self.change_player()
+            self.opening.setCurrentText(opening)
+            self.remember_player()
+        else:
+            self.speeds.load(self.name)
+            self.refresh()
         self.auto_prepare()
 
     def configure(self):
@@ -976,8 +1021,10 @@ class Home(QWidget):
         if dialog.exec():
             self.pause_preparation()
             try:
-                counts, issues = import_games(self.db, text, LOCAL_PGN, dialog.side.currentText(),
-                                               dialog.match.currentText())
+                name = dialog.collection.currentText().strip()
+                player = destination(self.db, name)
+                counts, issues = import_games(self.db, text, player, dialog.side.currentText(),
+                                               dialog.match.currentText(), name)
                 summary = QMessageBox(self)
                 summary.setWindowTitle("PGN import")
                 summary.setText(f"Games found  {sum(counts.values())}\nImported  {counts['Imported']}")
@@ -987,8 +1034,8 @@ class Home(QWidget):
                     summary.setDetailedText("\n".join(issues))
                 summary.exec()
                 if counts["Imported"] or counts["Duplicate"]:
-                    self.open_import(LOCAL_PGN, f"Imported {counts['Imported']} games.")
-            except sqlite3.Error as error:
+                    self.open_import(player, f"Imported {counts['Imported']} games.")
+            except (ValueError, sqlite3.Error) as error:
                 QMessageBox.warning(self, "Cannot import PGN", str(error))
             self.auto_prepare()
         dialog.deleteLater()
@@ -997,26 +1044,25 @@ class Home(QWidget):
         dialog = PgnDialog(self)
         while dialog.exec():
             try:
+                name = dialog.collection.currentText().strip()
+                player = destination(self.db, name)
                 added = import_pgn(self.db, dialog.text.toPlainText(), bool(dialog.side.currentIndex()),
-                                   changes=dialog.changes())
+                                   changes=dialog.changes(), player=player, collection=name)
             except (ValueError, sqlite3.Error) as error:
                 QMessageBox.warning(self, "Cannot import PGN", str(error))
                 continue
             result = "Game added." if added else "Game already imported. Saved side unchanged."
-            self.open_import(LOCAL_PGN, result)
+            self.open_import(player, result)
             if added:
                 self.prepare_positions()
             break
         dialog.deleteLater()
 
     def open_import(self, player, result):
-        if self.player.findText(player) < 0:
-            self.player.insertItem(self.player.count() - 1, player)
-        self.last_player = player
-        if self.name == player:
-            self.change_player()
-        else:
-            self.player.setCurrentText(player)
+        with self.db:
+            self.db.execute("UPDATE local_collections SET last_used=(player=?)", (player,))
+        self.load_players(player)
+        self.change_player()
         self.remember_player()
         self.message.setText(result + " Set Skip full moves to 0 for short games.")
 
@@ -1063,7 +1109,7 @@ class Home(QWidget):
         settings = options(self.db)
         scores = {}
         try:
-            self.dates = date_range(self.first.text().strip(), self.last.text().strip(), self.name == LOCAL_PGN)
+            self.dates = date_range(self.first.text().strip(), self.last.text().strip(), is_local(self.name))
             counts = dict(self.db.execute("""SELECT time_class, count(*) FROM games
                 WHERE player=? AND end_time>=? AND end_time<? AND (? OR end_time!=0)
                 GROUP BY time_class""", (self.name, *self.dates, not (self.first.text() or self.last.text()))))
@@ -1097,7 +1143,7 @@ class Home(QWidget):
         self.show_preparation()
         if self.first_practice:
             self.update_discovery(scores, settings)
-        self.sync_button.setEnabled(bool(self.name and self.name != LOCAL_PGN and self.dates))
+        self.sync_button.setEnabled(bool(self.name and not is_local(self.name) and self.dates))
         self.check_settings()
 
     def check_settings(self):
@@ -1143,7 +1189,7 @@ class Home(QWidget):
             self.cancel_sync.setEnabled(True)
 
     def sync_recent(self, *, manual=False):
-        if self.worker or not self.name or self.name == LOCAL_PGN:
+        if self.worker or not self.name or is_local(self.name):
             return
         enabled, last = sync_preferences(self.db, self.name)
         if manual or enabled:

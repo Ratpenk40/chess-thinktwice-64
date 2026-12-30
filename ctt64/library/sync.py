@@ -15,6 +15,7 @@ import chess.pgn
 
 from ctt64.analysis.metrics import loss
 from .sessions import LOCAL_PGN, category, index_game
+from .collections import is_local
 from .pgn import corrected_pgn, game_texts, read_game
 from .time_controls import TIME_CLASSES, classify
 
@@ -33,6 +34,11 @@ def initialize(db: sqlite3.Connection):
         CREATE TABLE IF NOT EXISTS class_filters (
             player TEXT, scope TEXT, speeds TEXT NOT NULL, PRIMARY KEY(player, scope)
         );
+        CREATE TABLE IF NOT EXISTS local_collections (
+            player TEXT PRIMARY KEY, name TEXT NOT NULL, folded TEXT UNIQUE NOT NULL, last_used INTEGER DEFAULT 0
+        );
+        INSERT OR IGNORE INTO local_collections(player,name,folded)
+            SELECT 'local pgn','Local PGN','local pgn' FROM games WHERE player='local pgn' LIMIT 1;
         CREATE TABLE IF NOT EXISTS sessions (
             id INTEGER PRIMARY KEY, count INTEGER, mode TEXT, seconds INTEGER, delayed INTEGER,
             started TEXT, settings TEXT, current_attempt INTEGER, paper INTEGER NOT NULL DEFAULT 0
@@ -265,7 +271,9 @@ def local_values(game, black):
     return key, end, headers.get("TimeControl", "?"), opponent
 
 
-def import_pgn(db, text: str, black: bool, *, changes=None, player=LOCAL_PGN):
+def import_pgn(db, text: str, black: bool, *, changes=None, player=LOCAL_PGN, collection=None):
+    if not is_local(player):
+        raise ValueError("Choose a local collection.")
     text = text.strip().lstrip("\ufeff")
     game = read_game(corrected_pgn(text, changes))
     key, end, clock, opponent = local_values(game, black)
@@ -273,6 +281,10 @@ def import_pgn(db, text: str, black: bool, *, changes=None, player=LOCAL_PGN):
     values = (player, key, end, clock, opening_name(game), opponent, black, game.end().ply(), text)
     with db:
         added = store_game(db, game, black, values, speed, source)
+        if added and (collection or player == LOCAL_PGN):
+            name = collection or "Local PGN"
+            db.execute("""INSERT INTO local_collections(player,name,folded) VALUES (?,?,?)
+                          ON CONFLICT(player) DO NOTHING""", (player, name, name.casefold()))
         if added and changes:
             db.execute("UPDATE games SET edits=?, class_source=? WHERE player=? AND game_key=?",
                        (json.dumps(changes), "manual" if changes.get("TimeClass") else source, player, key))
@@ -289,7 +301,7 @@ def edit_game(db, game_id, changes):
         db.execute("BEGIN IMMEDIATE")
         player, black, text, saved = db.execute(
             "SELECT player, black, pgn, edits FROM games WHERE id=?", (game_id,)).fetchone()
-        if player != LOCAL_PGN:
+        if not is_local(player):
             raise ValueError("Only local PGN games can be edited.")
         edits = {**json.loads(saved), **changes}
         game = read_game(corrected_pgn(text, edits))
@@ -302,7 +314,7 @@ def edit_game(db, game_id, changes):
                    (json.dumps(edits), key, end, clock, opponent, speed, source, game_id))
 
 
-def import_games(db, text, player, side, name=""):
+def import_games(db, text, player, side, name="", collection=None):
     counts = Counter()
     issues = []
     for number, (headers, raw) in enumerate(game_texts(text), 1):
@@ -322,7 +334,7 @@ def import_games(db, text, player, side, name=""):
         detail = ""
         if not reason:
             try:
-                if not import_pgn(db, raw, black, player=player):
+                if not import_pgn(db, raw, black, player=player, collection=collection):
                     reason = "Duplicate"
             except (ValueError, IndexError, OverflowError, OSError) as error:
                 reason, detail = "Invalid", str(error)
@@ -383,7 +395,7 @@ def sync(db, player, start, stop, progress, cancelled) -> str:
 
 def sync_games(db, player, start, stop, progress, cancelled) -> SyncResult:
     player = player.strip().casefold()
-    if not player or player in (".", "..", LOCAL_PGN):
+    if not player or player in (".", "..") or is_local(player):
         return SyncResult("failed", "Enter a Chess.com username.")
     base = f"https://api.chess.com/pub/player/{quote(player, safe='')}/games"
     counts = Counter()

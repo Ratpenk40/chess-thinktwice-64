@@ -25,6 +25,18 @@ class PgnDialog(QDialog):
         self.side.addItems(["White", "Black"])
         if not existing:
             form.addRow("Train as", self.side)
+            self.collection = QComboBox(editable=True)
+            for key, name in parent.db.execute(
+                "SELECT player, name FROM local_collections ORDER BY last_used DESC, folded"
+            ):
+                self.collection.addItem(name, key)
+            index = self.collection.findData(parent.name)
+            if index >= 0:
+                self.collection.setCurrentIndex(index)
+            if not self.collection.count():
+                self.collection.setCurrentText("Local PGN")
+            form.addRow("Collection", self.collection)
+            form.addRow(QLabel("Choose a collection or type a new name."))
         if bulk is not None:
             self.side.addItem("Match player")
             self.match = QComboBox()
@@ -69,7 +81,7 @@ class PgnDialog(QDialog):
         buttons.accepted.connect(self.accept)
         buttons.rejected.connect(self.reject)
         outer.addWidget(buttons)
-        self.resize(550, 265 if bulk is not None else min(730, self.screen().availableGeometry().height() - 70))
+        self.resize(550, 345 if bulk is not None else min(780, self.screen().availableGeometry().height() - 70))
 
     def infer(self):
         clock = self.fields["TimeControl"].text()

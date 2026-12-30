@@ -12,7 +12,8 @@ from PySide6.QtWidgets import (
     QVBoxLayout,
 )
 
-from ctt64.library.sessions import CATEGORIES, LOCAL_PGN
+from ctt64.library.collections import is_local
+from ctt64.library.sessions import CATEGORIES
 from ctt64.library.sync import save_preferences, sync_preferences
 from .correction import ScrollablePage
 from .engine import EngineTask, default_engine, options, screening, stockfish_path
@@ -225,7 +226,7 @@ class Screen(QDialog):
         self.sync_requested = False
         self.sync_now = QPushButton("Save and sync now")
         self.sync_now.clicked.connect(lambda: self.accept(sync_now=True))
-        self.auto_sync.setEnabled(home.name not in ("", ".", "..", LOCAL_PGN))
+        self.auto_sync.setEnabled(home.name not in ("", ".", "..") and not is_local(home.name))
         self.sync_now.setEnabled(self.auto_sync.isEnabled())
         if self.auto_sync.isEnabled():
             layout.addWidget(QLabel(f"Chess.com player · {home.name}"))

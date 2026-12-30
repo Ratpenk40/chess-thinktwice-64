@@ -14,6 +14,113 @@ from unit_tests.test_sync import ALL, JAN, game
 
 
 class LibraryTests(unittest.TestCase):
+    def test_manage_collections_and_move_from_games(self):
+        from PySide6.QtWidgets import QInputDialog, QMessageBox
+        app = QApplication.instance() or QApplication(["test", "-platform", "offscreen"])
+        import_pgn(self.db, "1. d4 d5 *", False)
+        home = Home(self.db, ":memory:")
+        self.addCleanup(home.close)
+        with patch.object(QInputDialog, "getText", return_value=("Tournament", True)):
+            home.create_local.click()
+        target = home.name
+        self.assertIn("Tournament", home.player.currentText())
+        home.player.setCurrentText(LOCAL_PGN)
+        dialog = Games(home, self.db, home.name)
+        self.addCleanup(dialog.close)
+        dialog.table.selectRow(0)
+        with patch.object(QInputDialog, "getItem", return_value=("Tournament", True)):
+            dialog.move_games.click()
+        self.assertEqual(dialog.model.rowCount(), 0)
+        self.assertEqual(self.db.execute("SELECT player FROM games").fetchone()[0], target)
+        with patch.object(QInputDialog, "getText", return_value=("Archive", True)):
+            dialog.rename.click()
+        self.assertIn("Archive", dialog.heading.text())
+        with patch.object(QMessageBox, "question", return_value=QMessageBox.Yes):
+            dialog.remove.click()
+        self.assertEqual(self.db.execute("SELECT name FROM local_collections").fetchall(), [("Tournament",)])
+
+    def test_first_paste_creates_only_selected_collection_and_remembers_it(self):
+        from ctt64.ui.pgn import PgnDialog
+        from ctt64.analysis.screen import Screen
+        app = QApplication.instance() or QApplication(["test", "-platform", "offscreen"])
+        home = Home(self.db, ":memory:")
+        self.addCleanup(home.close)
+        self.assertFalse(self.db.execute("SELECT * FROM local_collections").fetchall())
+        def paste(dialog):
+            self.assertEqual(dialog.collection.currentText(), "Local PGN")
+            dialog.collection.setCurrentText("My events")
+            dialog.text.setPlainText('[White "Alex"]\n\n1. e4 e5 *')
+            return 1
+        with patch.object(PgnDialog, "exec", paste):
+            home.paste_pgn()
+        self.assertEqual(self.db.execute("SELECT name FROM local_collections").fetchall(), [("My events",)])
+        self.assertFalse(home.sync_button.isEnabled())
+        self.assertFalse(Screen(home).auto_sync.isEnabled())
+        self.assertIn("My events", home.player.currentText())
+        home.player.setCurrentText("alice")
+        self.assertEqual(PgnDialog(home).collection.currentText(), "My events")
+        reopened = Home(self.db, ":memory:")
+        self.addCleanup(reopened.close)
+        self.assertIn("My events", reopened.player.currentText())
+        self.assertEqual(reopened.game_count, 1)
+        self.assertIsNone(reopened.worker)
+
+    def test_rename_delete_and_duplicate_move_are_safe(self):
+        from ctt64.library.collections import create_collection, rename_collection, delete_collection, move_games
+        a = create_collection(self.db, "Archive")
+        b = create_collection(self.db, "Club")
+        self.assertTrue(import_pgn(self.db, "1. e4 e5 *", False, player=a))
+        self.assertTrue(import_pgn(self.db, "1. d4 d5 *", False, player=a))
+        self.assertTrue(import_pgn(self.db, "1. d4 d5 *", True, player=b))
+        with self.assertRaisesRegex(ValueError, "already"):
+            move_games(self.db, a, b, [1, 2])
+        self.assertEqual(self.db.execute("SELECT id FROM games WHERE player=? ORDER BY id", (a,)).fetchall(),
+                         [(1,), (2,)])
+        with self.assertRaises(ValueError):
+            delete_collection(self.db, a)
+        c = create_collection(self.db, "Empty")
+        rename_collection(self.db, c, "Tournaments")
+        with self.assertRaises(ValueError):
+            create_collection(self.db, " tournaments ")
+        attempt = start_session(self.db, [(1, 0)], "Untimed", 0, 0)
+        save(self.db, attempt, [], 0, "skipped")
+        move_games(self.db, a, c, [1, 2])
+        with self.assertRaisesRegex(ValueError, "history"):
+            delete_collection(self.db, a)
+        empty = create_collection(self.db, "Unused")
+        delete_collection(self.db, empty)
+        self.assertIsNone(self.db.execute("SELECT 1 FROM local_collections WHERE player=?", (empty,)).fetchone())
+
+    def test_move_preserves_session_and_blocks_active_games(self):
+        from ctt64.library.collections import create_collection, move_games
+        from ctt64.analysis.statistics import statistics_rows
+        source = create_collection(self.db, "Tournament")
+        target = create_collection(self.db, "Study")
+        for text in ["1. e4 e5 *", "1. d4 d5 *"]:
+            import_pgn(self.db, text, False, player=source)
+        first = start_session(self.db, [(1, 0), (2, 0)], "Shared", 1800, 2)
+        save(self.db, first, [dict(move="e4", final=True, reason="", lines=[])], 12, "submitted")
+        with self.assertRaisesRegex(ValueError, "session"):
+            move_games(self.db, source, target, [1])
+        save(self.db, first+1, [], 22, "skipped")
+        self.db.execute("INSERT INTO screened(profile,game_id,ply,score) VALUES ('demo',1,0,25)")
+        self.db.execute("UPDATE games SET excluded=1 WHERE id=1")
+        self.db.commit()
+        move_games(self.db, source, target, [1])
+        self.assertEqual(self.db.execute("SELECT player,excluded FROM games WHERE id=1").fetchone(), (target, 1))
+        self.assertEqual(self.db.execute("SELECT score FROM screened WHERE game_id=1").fetchone(), (25,))
+        self.assertEqual(len(statistics_rows(self.db, source)), 2)
+        self.assertFalse(statistics_rows(self.db, target))
+        self.assertEqual(load(self.db, first)[0][0]["move"], "e4")
+        self.assertEqual(position(self.db, first).ply(), 0)
+        from ctt64.analysis.review import history
+        from PySide6.QtWidgets import QDialog
+        app = QApplication.instance() or QApplication(["test", "-platform", "offscreen"])
+        titles = []
+        with patch.object(QDialog, "exec", lambda dialog: titles.append(dialog.windowTitle())):
+            history(None, self.db, first)
+        self.assertEqual(titles, ["Session 1 · Tournament"])
+
     def test_blank_pgn_edits_are_rejected_and_comments_survive(self):
         from ctt64.library.sync import export_pgn
         with self.assertRaises(ValueError):

@@ -5,11 +5,11 @@ import sys
 import chess
 
 from ctt64.analysis.metrics import loss, numeric
+from .collections import LOCAL_PGN, is_local
 from .time_controls import TIME_CLASSES
 
 
 PHASES = ("Opening", "Middlegame", "Endgame")
-LOCAL_PGN = "local pgn"
 MODES = ("Shared", "Per position", "Untimed")
 CATEGORIES = ("Blunder", "Missed opportunity", "Difficult defence", "Critical decision", "Several options", "Other")
 
@@ -71,7 +71,7 @@ def set_games_excluded(db, player: str, game_ids, excluded: bool):
 
 def eligible(db, player, start, stop, opening, skip, phases=PHASES, review=False, speeds=TIME_CLASSES):
     # Undated PGNs belong only in searches without a date filter.
-    require_date = player == LOCAL_PGN and (start, stop) != (-sys.maxsize, sys.maxsize)
+    require_date = is_local(player) and (start, stop) != (-sys.maxsize, sys.maxsize)
     rows = db.execute(f"""
         SELECT game_id, ply, position_key, phase FROM positions JOIN games ON games.id=game_id
         WHERE player=? AND excluded=0 AND end_time>=? AND end_time<? AND instr(lower(opening), lower(?))

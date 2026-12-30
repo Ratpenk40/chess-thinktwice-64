@@ -10,7 +10,7 @@ from .decision import context, game_heading, position
 def draw_exam(printer, db, attempts, preceding):
     # Two equal slots on a portrait sheet, scaled to the printable area.
     session, player = db.execute("""
-        SELECT session_id, player FROM attempts JOIN games ON game_id=games.id WHERE attempts.id=?
+        SELECT session_id, owner FROM attempts JOIN sessions ON session_id=sessions.id WHERE attempts.id=?
     """, (attempts[0],)).fetchone()
     painter = QPainter(printer)
     if not painter.isActive():

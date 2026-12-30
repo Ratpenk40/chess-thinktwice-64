@@ -59,8 +59,9 @@ def add_row(grid, values):
 
 def history(parent, db, attempt):
     session, player, started, mode, budget, count, delayed, paper = db.execute("""
-        SELECT sessions.id, player, started, mode, seconds, count, delayed, paper
-        FROM attempts JOIN sessions ON session_id=sessions.id JOIN games ON games.id=game_id
+        SELECT sessions.id, coalesce(local_collections.name, sessions.owner), started, mode, seconds, count, delayed, paper
+        FROM attempts JOIN sessions ON session_id=sessions.id
+        LEFT JOIN local_collections ON local_collections.player=sessions.owner
         WHERE attempts.id=?
     """, (attempt,)).fetchone()
     dialog = QDialog(parent)
@@ -177,8 +178,7 @@ def compare(parent, db, attempt):
     if status not in ("submitted", "skipped"):
         return
     reviewable = db.execute("""
-        SELECT game_id, ply, settings, player FROM sessions JOIN attempts ON session_id=sessions.id
-        JOIN games ON games.id=game_id
+        SELECT game_id, ply, settings, owner FROM sessions JOIN attempts ON session_id=sessions.id
         WHERE attempts.id=? AND (delayed=0 OR NOT EXISTS (
             SELECT 1 FROM attempts AS other WHERE other.session_id=sessions.id AND other.status='draft'
         ))
