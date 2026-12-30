@@ -32,6 +32,7 @@ from .appearance import ASSETS, FullScreenSwitch, ThemeSwitch, apply_theme, boar
 from .board_settings import BoardSettings
 from .games import Games
 from .progress import Statistics
+from .time_classes import TimeClasses
 
 
 SAMPLE_PGN = ('[White "You"]\n[Black "Sample"]\n\n'
@@ -207,6 +208,9 @@ class Home(QWidget):
         dates.addWidget(self.last)
         self.date_error = QLabel("Use YYYY-MM-DD dates, earliest first.")
         period.addWidget(self.date_error)
+        self.speeds = TimeClasses(db)
+        self.speeds.changed.connect(self.change_speeds)
+        period.addWidget(self.speeds)
         layout.addWidget(self.dates_box)
         layout.addWidget(self.pages)
         self.message = QLabel()
@@ -594,6 +598,7 @@ class Home(QWidget):
         self.prepare.setText("Resume screening" if self.name in self.paused_players else "Prepare positions")
         self.message.clear()
         preferences = player_preferences(self.db, self.name)
+        self.speeds.load(self.name)
         self.board_settings = BoardSettings(self.db, self.name)
         self.board_settings.changed.connect(self.show_sample_board)
         dark = preferences["dark_mode"]
@@ -732,11 +737,10 @@ class Home(QWidget):
         self.presets.setVisible(bool(games))
         if self.pages.currentIndex() == self.HOME:
             self.heading.setText("Home" if games else "Would you play the same move again?")
-        if games:
-            self.library.setText(f"Games  {games}     ·     Drafts  {drafts}     ·     Past sessions  {self.history.count()}")
-        elif self.name:
+        self.game_count = games
+        if not games and self.name:
             self.library.setText("Choose Sync on Home to import your games from Chess.com, or paste a PGN.")
-        else:
+        elif not games:
             self.library.setText("Choose + New player to add a Chess.com username, or paste a PGN.")
         self.resume_card.setVisible(bool(drafts))
         self.sessions.setVisible(bool(drafts))
@@ -831,11 +835,17 @@ class Home(QWidget):
         self.weights = self.bounds = None
         self.refresh()
 
+    def change_speeds(self):
+        self.pause_preparation()
+        self.refresh()
+        self.auto_prepare()
+
     def browse_games(self):
         self.pause_preparation()
         dialog = Games(self, self.db, self.name)
         dialog.exec()
         dialog.deleteLater()
+        self.speeds.load(self.name)
         self.refresh()
         self.auto_prepare()
 
@@ -906,8 +916,10 @@ class Home(QWidget):
         # Prepare matching games first, then fill the cache for future filter changes.
         targets = preparation_order(self.pool, scores)
         queued = set(targets)
-        positions = self.db.execute("""SELECT game_id, ply FROM positions JOIN games ON games.id=game_id
-                                      WHERE player=? AND excluded=0""", (self.name,))
+        speeds = self.speeds.selected
+        positions = self.db.execute(f"""SELECT game_id, ply FROM positions JOIN games ON games.id=game_id
+            WHERE player=? AND excluded=0 AND time_class IN ({','.join('?' for _ in speeds)})""",
+            (self.name, *speeds))
         targets.extend(pair for pair in positions if pair not in scores and pair not in queued)
         if not targets:
             self.preparation_label.setText("All positions are ready.")
@@ -1028,9 +1040,12 @@ class Home(QWidget):
         scores = {}
         try:
             self.dates = date_range(self.first.text().strip(), self.last.text().strip(), self.name == LOCAL_PGN)
+            counts = dict(self.db.execute("""SELECT time_class, count(*) FROM games
+                WHERE player=? AND end_time>=? AND end_time<? AND (? OR end_time!=0)
+                GROUP BY time_class""", (self.name, *self.dates, not (self.first.text() or self.last.text()))))
             phases = [box.text() for box in self.phases if box.isChecked()]
             self.pool = eligible(self.db, self.name, *self.dates, self.opening.currentText(),
-                                 self.skip.value(), phases, self.review.isChecked())
+                                 self.skip.value(), phases, self.review.isChecked(), self.speeds.selected)
             self.games = self.pool
             if self.first_practice or self.weights or self.bounds:
                 scores = screening(self.db, settings, self.name)
@@ -1046,6 +1061,12 @@ class Home(QWidget):
                     self.source += f" · {self.bounds[0]/100:g} to {self.bounds[1]/100:g} pawns"
         except (ValueError, OverflowError, OSError):
             self.dates = None
+            counts = {}
+        self.speeds.show_counts(counts)
+        if self.game_count:
+            matching = sum(counts.get(speed, 0) for speed in self.speeds.selected)
+            self.library.setText(f"{matching} of {self.game_count} games match dates and speed"
+                                 f"   ·   Drafts  {self.sessions.count() - 1}   ·   Past sessions  {self.history.count()}")
         self.date_error.setVisible(not self.dates)
         self.all_excluded = self.sample_card.isHidden() and not self.pool and not self.db.execute(
             "SELECT 1 FROM games WHERE player=? AND excluded=0 LIMIT 1", (self.name,)).fetchone()
@@ -1180,6 +1201,7 @@ class Home(QWidget):
                     if answer != QMessageBox.Yes:
                         return
                 snapshot = dict(ranked=True, strict=self.strict.isChecked(),
+                                time_classes=self.speeds.selected,
                                 weights=self.weights, bounds=self.bounds, engine=options(self.db),
                                 dates=self.dates, opening=self.opening.currentText(), skip=self.skip.value(),
                                 phases=[box.text() for box in self.phases if box.isChecked()],

@@ -2,6 +2,7 @@
 
 import io
 import sqlite3
+from collections import Counter
 from datetime import datetime, timezone
 from typing import NamedTuple
 
@@ -13,26 +14,28 @@ from PySide6.QtWidgets import (
 )
 
 from ctt64.library.sessions import LOCAL_PGN, set_games_excluded
+from .time_classes import TimeClasses
 
 
 class Game(NamedTuple):
     id: int
     end: int
+    speed: str
     fields: list[str]
 
 
 class GameRows(QAbstractTableModel):
-    columns = ("Date", "Opponent", "Side", "Result", "Opening", "Time control", "Training")
+    columns = ("Date", "Opponent", "Side", "Result", "Opening", "Time control", "Training", "Class")
 
     def __init__(self, db, player):
         super().__init__()
         self.games = []
         zone = timezone.utc if player == LOCAL_PGN else None
         games = db.execute("""
-            SELECT id, end_time, opponent, black, opening, time_control, excluded, pgn
+            SELECT id, end_time, opponent, black, opening, time_control, excluded, pgn, time_class
             FROM games WHERE player=? ORDER BY id DESC
         """, (player,))
-        for game_id, end, opponent, black, opening, clock, excluded, pgn in games:
+        for game_id, end, opponent, black, opening, clock, excluded, pgn, speed in games:
             day = datetime.fromtimestamp(end, zone).date().isoformat() if end else "Undated"
             headers = chess.pgn.read_headers(io.StringIO(pgn))
             result = headers.get("Result") if headers else None
@@ -49,11 +52,12 @@ class GameRows(QAbstractTableModel):
                 win = "0-1" if black else "1-0"
                 outcome = "Win" if result == win else "Loss"
             fields = [day, opponent, "Black" if black else "White", outcome, opening, clock,
-                      "Excluded" if excluded else "Included"]
-            self.games.append(Game(game_id, end, fields))
+                      "Excluded" if excluded else "Included", speed.title()]
+            self.games.append(Game(game_id, end, speed, fields))
         self.rows = self.games.copy()
         self.query = ""
         self.status = "All games"
+        self.speeds = {game.speed for game in self.games}
 
     def rowCount(self, parent=None):
         return len(self.rows)
@@ -79,7 +83,7 @@ class GameRows(QAbstractTableModel):
         self.query = text.strip().casefold()
         self.status = status
         self.rows = [g for g in self.games
-                     if (status == "All games" or g.fields[-1] == status)
+                     if g.speed in self.speeds and (status == "All games" or g.fields[6] == status)
                      and (not self.query or self.query in " ".join(g.fields).casefold())]
         self.endResetModel()
 
@@ -104,6 +108,10 @@ class Games(QDialog):
         layout.addWidget(QLabel(f"Games   ·   {player}", objectName="heading", textFormat=Qt.PlainText))
         layout.addWidget(QLabel("Exclude games from future training. Your drafts and history stay intact. "
                                 "Use Ctrl or Shift to select several games.", objectName="muted", wordWrap=True))
+        self.speeds = TimeClasses(db)
+        self.speeds.load(player)
+        self.speeds.changed.connect(self.filter)
+        layout.addWidget(self.speeds)
         filters = QHBoxLayout()
         layout.addLayout(filters)
         self.search = QLineEdit(placeholderText="Search by opponent, date or opening", accessibleName="Search games")
@@ -147,9 +155,11 @@ class Games(QDialog):
         actions.addWidget(close)
         self.table.selectionModel().selectionChanged.connect(self.update_actions)
         self.model.modelReset.connect(self.update_actions)
-        self.update_actions()
+        self.speeds.show_counts(Counter(g.speed for g in self.model.games))
+        self.filter()
 
     def filter(self):
+        self.model.speeds = self.speeds.selected
         self.model.filter(self.search.text(), self.status.currentText())
 
     def selected_games(self):
@@ -157,8 +167,8 @@ class Games(QDialog):
 
     def update_actions(self):
         selected = self.selected_games()
-        self.exclude.setEnabled(any(game.fields[-1] == "Included" for game in selected))
-        self.restore.setEnabled(any(game.fields[-1] == "Excluded" for game in selected))
+        self.exclude.setEnabled(any(game.fields[6] == "Included" for game in selected))
+        self.restore.setEnabled(any(game.fields[6] == "Excluded" for game in selected))
         if not self.model.games:
             self.count.setText("Use Sync or Paste PGN on Home to add games.")
         elif not self.model.rows:
@@ -174,6 +184,6 @@ class Games(QDialog):
             QMessageBox.warning(self, "Games", f"Could not save the selection. Please retry. {error}")
             return
         for game in selected:
-            game.fields[-1] = "Excluded" if excluded else "Included"
+            game.fields[6] = "Excluded" if excluded else "Included"
         header = self.table.horizontalHeader()
         self.model.sort(header.sortIndicatorSection(), header.sortIndicatorOrder())

@@ -29,6 +29,9 @@ def initialize(db: sqlite3.Connection):
         CREATE TABLE IF NOT EXISTS complete_months (
             player TEXT, month TEXT, PRIMARY KEY(player, month)
         );
+        CREATE TABLE IF NOT EXISTS class_filters (
+            player TEXT, scope TEXT, speeds TEXT NOT NULL, PRIMARY KEY(player, scope)
+        );
         CREATE TABLE IF NOT EXISTS sessions (
             id INTEGER PRIMARY KEY, count INTEGER, mode TEXT, seconds INTEGER, delayed INTEGER,
             started TEXT, settings TEXT, current_attempt INTEGER, paper INTEGER NOT NULL DEFAULT 0

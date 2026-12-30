@@ -2,6 +2,11 @@ import sqlite3
 import unittest
 from unittest.mock import patch
 
+from PySide6.QtWidgets import QApplication
+
+from ctt64.ui.home import Home
+from ctt64.ui.games import Games
+
 from ctt64.library.sessions import LOCAL_PGN, start_session
 from ctt64.library.sync import import_pgn, initialize, sync_games
 from ctt64.training.decision import load, position, save
@@ -9,6 +14,58 @@ from unit_tests.test_sync import ALL, JAN, game
 
 
 class LibraryTests(unittest.TestCase):
+    def test_games_browser_changes_the_same_selection(self):
+        app = QApplication.instance() or QApplication(["test", "-platform", "offscreen"])
+        import_pgn(self.db, '[TimeControl "180"]\n\n1. e4 e5 *', False)
+        import_pgn(self.db, '1. d4 d5 *', False)
+        home = Home(self.db, ":memory:")
+        self.addCleanup(home.close)
+        def choose_all(dialog):
+            self.assertEqual(dialog.model.rowCount(), 1)
+            dialog.speeds.all_button.click()
+            self.assertEqual(dialog.model.rowCount(), 2)
+        with patch.object(Games, "exec", choose_all):
+            home.browse_games()
+        self.assertEqual(len(home.speeds.selected), 5)
+
+    def test_background_queue_respects_speed_even_outside_date_range(self):
+        app = QApplication.instance() or QApplication(["test", "-platform", "offscreen"])
+        import_pgn(self.db, '[TimeControl "180"]\n\n1. e4 e5 *', False)
+        import_pgn(self.db, "1. d4 d5 *", False)
+        home = Home(self.db, ":memory:")
+        self.addCleanup(home.close)
+        home.path = "synthetic.db"
+        home.first.setText("2024-01-01")
+        with patch("ctt64.ui.home.options", return_value={"path": "mock"}), \
+             patch("ctt64.ui.home.screening", return_value={}), \
+             patch("ctt64.ui.home.EngineTask.start"):
+            home.prepare_positions()
+            self.assertEqual(home.preparation.targets, [(2, 0)])
+
+    def test_class_selection_changes_training_and_is_saved_per_player(self):
+        app = QApplication.instance() or QApplication(["test", "-platform", "offscreen"])
+        import_pgn(self.db, '[TimeControl "180"]\n[Date "2024.01.01"]\n\n1. e4 e5 *', False)
+        import_pgn(self.db, '1. d4 d5 *', False)
+        home = Home(self.db, ":memory:")
+        self.addCleanup(home.close)
+        home.skip.setValue(0)
+        self.assertEqual(list(home.pool), [2])
+        self.assertIn("1 of 2 games", home.library.text())
+        home.first.setText("2024-01-01")
+        self.assertIn("(0)", home.speeds.boxes["classical"].text())
+        home.first.clear()
+        for speed in ("blitz", "rapid", "classical", "blitz"):
+            home.speeds.boxes[speed].click()
+        self.assertEqual(list(home.pool), [1])
+        home.player.setCurrentText("bob")
+        self.assertEqual(home.speeds.selected, ("rapid", "classical"))
+        home.player.setCurrentText(LOCAL_PGN)
+        self.assertEqual(home.speeds.selected, ("blitz",))
+        home.choose_preset("Quick practice", start=True)
+        self.addCleanup(home.training.close)
+        self.assertEqual(home.training.target[0], 1)
+        self.assertIn('"time_classes": ["blitz"]', self.db.execute("SELECT settings FROM sessions").fetchone()[0])
+
     def test_infer_clock_and_keep_source(self):
         for control, expected in [("60+1","bullet"), ("180+2","blitz"), ("600","rapid"),
                                   ("900+10","rapid"), ("3600","classical"), ("5400+30","classical"),
