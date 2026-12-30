@@ -78,8 +78,8 @@ def statistics_rows(db, player: str) -> list[dict]:
                 ORDER BY min(coalesce(a.first_seen_utc, datetime(s.started, 'utc'))), a.session_id
             ) - 1 AS prior
             FROM attempts a JOIN sessions s ON s.id=a.session_id
-            JOIN games g ON g.id=a.game_id JOIN positions p ON p.game_id=a.game_id AND p.ply=a.ply
-            WHERE g.player=? AND (a.first_seen_utc IS NOT NULL OR a.elapsed>0 OR a.status='submitted')
+            JOIN positions p ON p.game_id=a.game_id AND p.ply=a.ply
+            WHERE s.owner=? AND (a.first_seen_utc IS NOT NULL OR a.elapsed>0 OR a.status='submitted')
             GROUP BY p.position_key, a.session_id
         )
         SELECT a.session_id, date(s.started), a.status, g.opening, p.phase, a.thinking_seconds,
@@ -89,7 +89,7 @@ def statistics_rows(db, player: str) -> list[dict]:
         LEFT JOIN positions p ON p.game_id=a.game_id AND p.ply=a.ply
         LEFT JOIN seen ON seen.session_id=a.session_id AND seen.position_key=p.position_key
         LEFT JOIN reports r ON r.attempt=a.id AND r.complete=1 AND a.status='submitted'
-        WHERE g.player=? AND a.session_id NOT IN (
+        WHERE s.owner=? AND a.session_id NOT IN (
             SELECT session_id FROM attempts WHERE status='draft' AND session_id IS NOT NULL
         )
         ORDER BY a.id

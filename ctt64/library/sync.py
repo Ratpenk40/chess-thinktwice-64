@@ -15,6 +15,7 @@ import chess.pgn
 
 from ctt64.analysis.metrics import loss
 from .sessions import LOCAL_PGN, category, index_game
+from .time_controls import TIME_CLASSES, classify
 
 
 def initialize(db: sqlite3.Connection):
@@ -47,6 +48,9 @@ def initialize(db: sqlite3.Connection):
             first_seen_utc TEXT
         );
         CREATE TABLE IF NOT EXISTS selection (id INTEGER PRIMARY KEY, player TEXT NOT NULL);
+        CREATE TABLE IF NOT EXISTS branch_splits (
+            player TEXT, pane TEXT, fraction REAL NOT NULL, PRIMARY KEY(player, pane)
+        );
         CREATE TABLE IF NOT EXISTS player_preferences (
             player TEXT PRIMARY KEY, dark_mode INTEGER NOT NULL,
             strict INTEGER NOT NULL DEFAULT 0, branches INTEGER NOT NULL DEFAULT 0
@@ -138,6 +142,23 @@ def initialize(db: sqlite3.Connection):
             db.execute("UPDATE attempts SET session_id=id")
             for game_id, pgn, black in db.execute("SELECT id, pgn, black FROM games"):
                 index_game(db, game_id, chess.pgn.read_game(io.StringIO(pgn)), black)
+    with db:
+        db.execute("BEGIN")
+        if "time_class" not in {row[1] for row in db.execute("PRAGMA table_info(games)")}:
+            db.execute("ALTER TABLE games ADD COLUMN time_class TEXT NOT NULL DEFAULT 'rapid'")
+            db.execute("ALTER TABLE games ADD COLUMN class_source TEXT NOT NULL DEFAULT 'legacy'")
+            db.execute("UPDATE games SET time_class='classical', class_source='default' WHERE player=?", (LOCAL_PGN,))
+            # Old complete months skipped fast and daily games. Revisit them on full sync.
+            db.execute("DELETE FROM complete_months")
+        if "owner" not in session_columns:
+            db.execute("ALTER TABLE sessions ADD COLUMN owner TEXT")
+        if "owner" not in session_columns or "session_id" not in attempt_columns:
+            db.execute("""UPDATE sessions SET owner=(
+                SELECT player FROM attempts JOIN games ON games.id=game_id
+                WHERE session_id=sessions.id LIMIT 1)""")
+    db.execute("""CREATE TRIGGER IF NOT EXISTS protect_training_games BEFORE DELETE ON games
+                  WHEN EXISTS (SELECT 1 FROM attempts WHERE game_id=OLD.id)
+                  BEGIN SELECT RAISE(ABORT, 'Game has training history'); END""")
     db.execute("""
         CREATE VIEW IF NOT EXISTS timed_attempts AS
         SELECT attempts.*, CASE WHEN paper THEN paper_seconds ELSE elapsed END AS thinking_seconds
@@ -203,14 +224,18 @@ def opening_name(game, eco=""):
     return f"{code} {name}".strip() or "Unknown"
 
 
-def store_game(db, game, black, values):
+def store_game(db, game, black, values, time_class, source):
     result = db.execute("""
         INSERT INTO games(player, game_key, end_time, time_control, opening,
-                          opponent, black, plies, pgn)
-        VALUES (?,?,?,?,?,?,?,?,?) ON CONFLICT(player, game_key) DO NOTHING
-    """, values)
+                          opponent, black, plies, pgn, time_class, class_source)
+        VALUES (?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(player, game_key) DO NOTHING
+    """, (*values, time_class, source))
     if result.rowcount:
         index_game(db, result.lastrowid, game, black)
+    elif source == "chess.com":
+        db.execute("""UPDATE games SET time_class=?, class_source='chess.com'
+                      WHERE player=? AND game_key=? AND class_source='legacy'""",
+                   (time_class, values[0], values[1]))
     return bool(result.rowcount)
 
 
@@ -244,11 +269,11 @@ def import_pgn(db, text: str, black: bool):
     values = (LOCAL_PGN, key, end, headers.get("TimeControl", "?"), opening_name(game),
               opponent, black, game.end().ply(), text)
     with db:
-        return store_game(db, game, black, values)
+        return store_game(db, game, black, values, *classify(headers))
 
 
 def game_values(record: dict, player: str, start: int, stop: int):
-    if record.get("rules") != "chess" or record.get("time_class") not in ("rapid", "classical"):
+    if record.get("rules") != "chess" or record.get("time_class") not in TIME_CLASSES:
         return
     names = [record[side]["username"].casefold() for side in ("white", "black")]
     if player not in names or not start <= record["end_time"] < stop:
@@ -271,8 +296,8 @@ def game_values(record: dict, player: str, start: int, stop: int):
     if not isinstance(key, str) or not key:
         url = urlsplit(record["url"])
         key = url.path.rstrip("/")
-        if not re.fullmatch(r"/game/live/\d+", key):
-            raise ValueError("Missing live game ID")
+        if not re.fullmatch(r"/game/(?:live|daily)/\d+", key):
+            raise ValueError("Missing game ID")
     opening = opening_name(game, record.get("eco"))
     black = names.index(player)
     opponent = record["white" if black else "black"]["username"]
@@ -341,7 +366,7 @@ def sync_games(db, player, start, stop, progress, cancelled) -> SyncResult:
                         counts["skipped"] += 1
                         continue
                     game, black, values = parsed
-                    added = store_game(db, game, black, values)
+                    added = store_game(db, game, black, values, record["time_class"], "chess.com")
                     counts["new" if added else "existing"] += 1
                 if complete:
                     db.execute("INSERT OR IGNORE INTO complete_months VALUES (?,?)", (player, label))

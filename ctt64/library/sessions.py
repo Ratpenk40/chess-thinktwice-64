@@ -33,8 +33,8 @@ def encounter_text(db, player, session, board):
     # Older attempts can have an answer or elapsed time but no first-seen timestamp.
     count, = db.execute("""
         SELECT count(DISTINCT session_id) FROM attempts
-        JOIN positions USING (game_id, ply) JOIN games ON games.id=attempts.game_id
-        WHERE player=? AND session_id!=? AND position_key=?
+        JOIN positions USING (game_id, ply) JOIN sessions ON sessions.id=attempts.session_id
+        WHERE owner=? AND session_id!=? AND position_key=?
           AND (first_seen_utc IS NOT NULL OR elapsed>0 OR status='submitted')
     """, (player, session, position_key(board))).fetchone()
     if not count:
@@ -136,10 +136,10 @@ def start_session(db, selected, mode, seconds, delayed, settings=None):
         raise ValueError("Choose a positive count and a positive timed duration.")
     with db:
         session = db.execute("""
-            INSERT INTO sessions(count, mode, seconds, delayed, started, settings)
-            VALUES (?,?,?,?,datetime('now','localtime'),?)
+            INSERT INTO sessions(count, mode, seconds, delayed, started, settings, owner)
+            VALUES (?,?,?,?,datetime('now','localtime'),?,(SELECT player FROM games WHERE id=?))
         """, (len(selected), mode, seconds if mode != "Untimed" else 0, delayed,
-              json.dumps(settings or {}))).lastrowid
+              json.dumps(settings or {}), selected[0][0])).lastrowid
         db.executemany("INSERT INTO attempts(session_id, game_id, ply) VALUES (?,?,?)",
                        [(session, game, ply) for game, ply in selected])
         return db.execute("SELECT min(id) FROM attempts WHERE session_id=?", (session,)).fetchone()[0]

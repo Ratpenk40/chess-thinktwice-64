@@ -247,12 +247,15 @@ class SyncTests(unittest.TestCase):
         self.assertEqual(len(eligible(self.db, "bob", *ALL, "", 0)), 1)
 
     def test_exclusions_unreadable_and_retry(self):
-        records = [game(kind, time_class=kind) for kind in ("blitz", "daily", "bullet")]
+        records = [game(kind, time_class=kind) for kind in ("blitz", "bullet")]
+        records.append(game(None, time_class="daily", url="https://www.chess.com/game/daily/42"))
         records += [game("other", white={"username": "Eve"}), game("variant", rules="chess960"),
                     game("unfinished", pgn="1. e4 *"), game("bad", pgn="not a game"),
                     game(None, url="https://www.chess.com/game/live/123?ref=x", pgn="1. e4 1-0")]
         result = self.run_sync([JAN], records)
-        self.assertIn("1 new, 0 existing, 6 skipped, 1 unreadable", result)
+        self.assertIn("4 new, 0 existing, 3 skipped, 1 unreadable", result)
+        self.assertCountEqual([row[0] for row in self.db.execute("SELECT time_class FROM games")],
+                              ["blitz", "bullet", "daily", "rapid"])
         self.assertEqual(len(eligible(self.db, "alice", *ALL, "Unknown", 0)), 1)
         self.assertIn("1 existing", self.run_sync([JAN], [records[-1]]))
 

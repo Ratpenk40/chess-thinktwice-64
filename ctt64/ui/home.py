@@ -664,7 +664,7 @@ class Home(QWidget):
         try:
             with self.db:
                 rows = self.db.execute("""
-                    SELECT session_id, attempts.id, status, player FROM attempts JOIN games ON games.id=game_id
+                    SELECT session_id, attempts.id, status, owner FROM attempts JOIN sessions ON sessions.id=session_id
                     WHERE session_id=(SELECT session_id FROM attempts WHERE id=?)
                 """, (first,)).fetchall()
                 if not rows or any(status == "draft" or player != self.name for _, _, status, player in rows):
@@ -695,8 +695,8 @@ class Home(QWidget):
                             min(CASE WHEN status='draft' THEN attempts.id END)), max(status='cancelled'),
                    sum(thinking_seconds), sum(status='submitted'), sum(status='skipped'),
                    sum(status='submitted' AND thinking_seconds IS NULL)
-            FROM sessions JOIN timed_attempts AS attempts ON session_id=sessions.id JOIN games ON games.id=game_id
-            WHERE player=? GROUP BY sessions.id ORDER BY sessions.id DESC
+            FROM sessions JOIN timed_attempts AS attempts ON session_id=sessions.id
+            WHERE owner=? GROUP BY sessions.id ORDER BY sessions.id DESC
         """, (self.name,)):
             (session, date, count, mode, seconds, delayed, paper, first, draft, cancelled,
              total, answered, skipped, missing) = row
