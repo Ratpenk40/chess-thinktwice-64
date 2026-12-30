@@ -4,6 +4,7 @@ from contextlib import closing
 from datetime import date, datetime, time, timedelta, timezone
 from io import StringIO
 from itertools import islice
+from pathlib import Path
 from typing import NamedTuple
 
 import chess.pgn
@@ -11,8 +12,8 @@ from PySide6.QtCore import Qt, QThread, QTimer, Signal
 from PySide6.QtGui import QPixmap, QShortcut
 from PySide6.QtSvgWidgets import QSvgWidget
 from PySide6.QtWidgets import (
-    QButtonGroup, QCheckBox, QComboBox, QDialog, QDialogButtonBox, QFormLayout,
-    QFrame, QHBoxLayout, QLabel, QLineEdit, QMessageBox, QPlainTextEdit, QPushButton, QSpinBox,
+    QButtonGroup, QCheckBox, QComboBox, QDialog, QDialogButtonBox, QFileDialog, QFormLayout,
+    QFrame, QHBoxLayout, QLabel, QLineEdit, QMessageBox, QPushButton, QSpinBox,
     QScrollArea, QStackedWidget, QVBoxLayout, QWidget,
 )
 
@@ -25,12 +26,13 @@ from ctt64.analysis.screen import (
 from ctt64.analysis.statistics import statistics_rows, summarize
 from ctt64.library.sessions import CATEGORIES, LOCAL_PGN, MODES, PHASES, clock_text, draw, eligible, start_session
 from ctt64.library.sync import (
-    SyncResult, import_pgn, initialize, player_preferences, save_preferences, sync_games, sync_preferences,
+    SyncResult, import_games, import_pgn, initialize, player_preferences, save_preferences, sync_games, sync_preferences,
 )
 from ctt64.training.window import Training
 from .appearance import ASSETS, FullScreenSwitch, ThemeSwitch, apply_theme, board_svg
 from .board_settings import BoardSettings
 from .games import Games
+from .pgn import PgnDialog
 from .progress import Statistics
 from .time_classes import TimeClasses
 
@@ -236,8 +238,11 @@ class Home(QWidget):
         self.sync_button.clicked.connect(self.start_sync)
         self.paste = QPushButton("Paste PGN…")
         self.paste.clicked.connect(self.paste_pgn)
+        self.file_import = QPushButton("Import PGN file…")
+        self.file_import.clicked.connect(self.choose_file)
         source.addWidget(self.sync_button)
         source.addWidget(self.paste)
+        source.addWidget(self.file_import)
         home.addLayout(source)
         self.sample_card = QFrame(objectName="card")
         home.addWidget(self.sample_card)
@@ -958,43 +963,62 @@ class Home(QWidget):
             self.prepare.setText("" if complete else "Retry screening")
             self.refresh()
 
+    def choose_file(self):
+        path, _ = QFileDialog.getOpenFileName(self, "Import PGN file", "", "Chess games (*.pgn);;All files (*)")
+        if path:
+            try:
+                self.import_file(Path(path).read_text(encoding="utf-8-sig"))
+            except (OSError, UnicodeError) as error:
+                QMessageBox.warning(self, "Cannot open PGN", f"Choose a readable UTF-8 PGN file. {error}")
+
+    def import_file(self, text):
+        dialog = PgnDialog(self, bulk=text)
+        if dialog.exec():
+            self.pause_preparation()
+            try:
+                counts, issues = import_games(self.db, text, LOCAL_PGN, dialog.side.currentText(),
+                                               dialog.match.currentText())
+                summary = QMessageBox(self)
+                summary.setWindowTitle("PGN import")
+                summary.setText(f"Games found  {sum(counts.values())}\nImported  {counts['Imported']}")
+                summary.setInformativeText("\n".join(f"{key}  {value}" for key, value in counts.items()
+                                                       if key != "Imported"))
+                if issues:
+                    summary.setDetailedText("\n".join(issues))
+                summary.exec()
+                if counts["Imported"] or counts["Duplicate"]:
+                    self.open_import(LOCAL_PGN, f"Imported {counts['Imported']} games.")
+            except sqlite3.Error as error:
+                QMessageBox.warning(self, "Cannot import PGN", str(error))
+            self.auto_prepare()
+        dialog.deleteLater()
+
     def paste_pgn(self):
-        dialog = QDialog(self)
-        dialog.setWindowTitle("Add a game to local PGN")
-        form = QFormLayout(dialog)
-        text = QPlainTextEdit()
-        text.setPlaceholderText("Paste one standard chess game here, including any PGN headers.")
-        form.addRow(text)
-        side = QComboBox()
-        side.addItems(["White", "Black"])
-        form.addRow("Train as", side)
-        form.addRow(QLabel("Saved locally, separate from Chess.com games."))
-        buttons = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
-        buttons.button(QDialogButtonBox.Ok).setText("Import game")
-        buttons.accepted.connect(dialog.accept)
-        buttons.rejected.connect(dialog.reject)
-        form.addRow(buttons)
-        dialog.resize(510, 360)
+        dialog = PgnDialog(self)
         while dialog.exec():
             try:
-                added = import_pgn(self.db, text.toPlainText(), bool(side.currentIndex()))
+                added = import_pgn(self.db, dialog.text.toPlainText(), bool(dialog.side.currentIndex()),
+                                   changes=dialog.changes())
             except (ValueError, sqlite3.Error) as error:
                 QMessageBox.warning(self, "Cannot import PGN", str(error))
                 continue
-            if self.player.findText(LOCAL_PGN) < 0:
-                self.player.insertItem(self.player.count() - 1, LOCAL_PGN)
-            self.last_player = LOCAL_PGN
-            if self.name == LOCAL_PGN:
-                self.change_player()
-            else:
-                self.player.setCurrentText(LOCAL_PGN)
-            self.remember_player()
             result = "Game added." if added else "Game already imported. Saved side unchanged."
-            self.message.setText(result + " Set Skip full moves to 0 for short games.")
+            self.open_import(LOCAL_PGN, result)
             if added:
                 self.prepare_positions()
             break
         dialog.deleteLater()
+
+    def open_import(self, player, result):
+        if self.player.findText(player) < 0:
+            self.player.insertItem(self.player.count() - 1, player)
+        self.last_player = player
+        if self.name == player:
+            self.change_player()
+        else:
+            self.player.setCurrentText(player)
+        self.remember_player()
+        self.message.setText(result + " Set Skip full moves to 0 for short games.")
 
     def update_discovery(self, scores, settings):
         matches, _ = filter_pool(self.pool, scores, self.first_weights, DEFAULT_BOUNDS)
@@ -1108,7 +1132,7 @@ class Home(QWidget):
             QMessageBox.warning(self, "Chess ThinkTwice 64", f"Could not save player and display mode: {error}")
 
     def set_syncing(self, busy):
-        for widget in (self.sidebar, self.dates_box, self.paste, self.sample, self.prepare, self.discovery,
+        for widget in (self.sidebar, self.dates_box, self.paste, self.file_import, self.sample, self.prepare, self.discovery,
                        self.sessions, self.resume, self.presets, self.recent, self.train,
                        self.cancel, self.pages.widget(self.NEW_SESSION), self.pages.widget(self.HISTORY)):
             widget.setEnabled(not busy)

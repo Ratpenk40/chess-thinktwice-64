@@ -17,7 +17,7 @@ from ctt64.analysis.engine import EngineTask, options
 from ctt64.analysis.metrics import session_time_text, time_text
 from ctt64.analysis.review import compare, game_flag
 from ctt64.library.sessions import clock_text, encounter_text, position_key
-from ctt64.library.sync import player_preferences, save_preferences
+from ctt64.library.sync import export_pgn, player_preferences, save_preferences
 from ctt64.ui.appearance import ASSETS, COMBO_STYLE, FullScreenSwitch
 from ctt64.ui.board_settings import BoardSettings, palette_button
 from ctt64.ui.board import MoveBoard
@@ -46,7 +46,7 @@ class Training(QWidget):
         self.current = position(db, attempt)
         self.side = "White" if self.current.turn else "Black"
         self.player, session, self.mode, self.seconds, self.delayed, game_id, self.paper, settings = db.execute("""
-            SELECT player, session_id, mode, seconds, delayed, game_id, paper, settings
+            SELECT owner, session_id, mode, seconds, delayed, game_id, paper, settings
             FROM games JOIN attempts ON games.id=attempts.game_id JOIN sessions ON sessions.id=session_id
             WHERE attempts.id=?
         """, (attempt,)).fetchone()
@@ -750,10 +750,11 @@ class Training(QWidget):
             self.actions.addWidget(positions)
         if status == "cancelled":
             return
-        pgn, settings, game_id = self.db.execute("""
-            SELECT pgn, settings, game_id FROM games JOIN attempts ON game_id=games.id
+        settings, game_id = self.db.execute("""
+            SELECT settings, game_id FROM attempts
             JOIN sessions ON sessions.id=session_id WHERE attempts.id=?
         """, (self.attempt,)).fetchone()
+        pgn = export_pgn(self.db, game_id)
         game = chess.pgn.read_game(io.StringIO(pgn))
         moves = list(game.mainline_moves())
         played = self.current.variation_san([moves[self.current.ply()]])

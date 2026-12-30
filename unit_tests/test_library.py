@@ -14,6 +14,111 @@ from unit_tests.test_sync import ALL, JAN, game
 
 
 class LibraryTests(unittest.TestCase):
+    def test_blank_pgn_edits_are_rejected_and_comments_survive(self):
+        from ctt64.library.sync import export_pgn
+        with self.assertRaises(ValueError):
+            import_pgn(self.db, "", False, changes={"Event": "Open"})
+        import_pgn(self.db, ";Round notes\n1. e4 {1-0} *", False, changes={"Result": "0-1"})
+        self.assertIn(";Round notes", export_pgn(self.db, 1))
+        self.assertIn("{1-0} 0-1", export_pgn(self.db, 1))
+
+    def test_training_copies_corrected_metadata(self):
+        from ctt64.training.window import Training
+        from PySide6.QtWidgets import QPushButton
+        app = QApplication.instance() or QApplication(["test", "-platform", "offscreen"])
+        import_pgn(self.db, '1. e4 e5 *', False, changes={"White": "Alice"})
+        attempt = start_session(self.db, [(1, 0)], "Untimed", 0, 0)
+        save(self.db, attempt, [], 0, "skipped")
+        window = Training(self.db, attempt)
+        self.addCleanup(window.close)
+        next(b for b in window.findChildren(QPushButton) if b.text() == "Copy game PGN").click()
+        self.assertIn('[White "Alice"]', app.clipboard().text())
+
+    def test_file_import_uses_player_names_and_reports(self):
+        from ctt64.ui.pgn import PgnDialog
+        from PySide6.QtWidgets import QMessageBox
+        app = QApplication.instance() or QApplication(["test", "-platform", "offscreen"])
+        home = Home(self.db, ":memory:")
+        self.addCleanup(home.close)
+        def choose(panel):
+            panel.side.setCurrentText("Match player")
+            panel.match.setCurrentText("Alice")
+            return 1
+        with patch.object(PgnDialog, "exec", choose), patch.object(QMessageBox, "exec") as summary:
+            home.import_file('[Black "Alice"]\n\n1. d4 d5 *\n\n[White "Alice"]\n\n1. e4 *')
+            summary.assert_called_once()
+        self.assertEqual(self.db.execute("SELECT black FROM games ORDER BY id").fetchall(), [(1,), (0,)])
+        self.assertEqual(home.name, LOCAL_PGN)
+
+    def test_edit_and_find_players_and_event_in_games(self):
+        from ctt64.ui.pgn import PgnDialog
+        app = QApplication.instance() or QApplication(["test", "-platform", "offscreen"])
+        import_pgn(self.db, '[White "Alice"]\n[Black "Bob"]\n\n1. e4 e5 *', False)
+        dialog = Games(None, self.db, LOCAL_PGN)
+        self.addCleanup(dialog.close)
+        dialog.table.selectRow(0)
+        def correct(panel):
+            panel.fields["Event"].setText("Club finals")
+            panel.fields["WhiteElo"].setText("1520")
+            return 1
+        with patch.object(PgnDialog, "exec", correct):
+            dialog.edit.click()
+        for text in ("Club finals", "alice", "bob", "1520"):
+            dialog.search.setText(text)
+            self.assertEqual(dialog.model.rowCount(), 1)
+
+    def test_paste_prefills_fields_and_saves_corrections(self):
+        from ctt64.ui.pgn import PgnDialog
+        app = QApplication.instance() or QApplication(["test", "-platform", "offscreen"])
+        home = Home(self.db, ":memory:")
+        self.addCleanup(home.close)
+        def paste(dialog):
+            dialog.text.setPlainText('[White "Alice"]\n[TimeControl "180"]\n\n1. e4 e5 *')
+            self.assertEqual(dialog.fields["White"].text(), "Alice")
+            self.assertEqual(dialog.speed.currentText(), "Blitz")
+            dialog.fields["Black"].setText("Bob")
+            dialog.fields["Date"].setText("2024-06-07")
+            dialog.speed.setCurrentText("Rapid")
+            return 1
+        with patch.object(PgnDialog, "exec", paste):
+            home.paste_pgn()
+        self.assertEqual(self.db.execute("SELECT opponent, time_class, class_source FROM games").fetchone(),
+                         ("Bob", "rapid", "manual"))
+
+    def test_bulk_match_skips_invalid_missing_and_duplicate_games(self):
+        from ctt64.library.sync import import_games
+        text = '\n\n'.join(['[White "Alice"]\n[TimeControl "180"]\n\n1. d4 d5 *',
+                            '[Black "ALICE"]\n\n1. e4 e5 *', '[White "Bob"]\n\n1. e4 *',
+                            '[White "Alice"]\n\n1. e4 e5 2. Bh6 *',
+                            '[White "Alice"]\n[Variant "Chess960"]\n\n1. d4 *',
+                            '[White "Alice"]\n\n1. d4 d5 *'])
+        summary, issues = import_games(self.db, text, LOCAL_PGN, "Match player", "Alice")
+        self.assertEqual(summary, {"Imported": 2, "Unmatched": 1, "Invalid": 1, "Variant": 1, "Duplicate": 1})
+        self.assertEqual(len(issues), 4)
+        self.assertEqual(self.db.execute("SELECT black, time_class FROM games ORDER BY id").fetchall(),
+                         [(0, "blitz"), (1, "classical")])
+
+    def test_metadata_edits_keep_original_and_answer(self):
+        from ctt64.library.sync import edit_game, export_pgn
+        from ctt64.training.decision import game_heading
+        text = '[White "A"]\n[Black "B"]\n\n1. e4 {plan} (1. d4 d5) e5 *'
+        import_pgn(self.db, text, False, changes={"White": "Alice", "Date": "2021.01.01"})
+        attempt = start_session(self.db, [(1, 0)], "Untimed", 0, 0)
+        answer = [dict(move="d4", final=True, reason="", lines=[])]
+        save(self.db, attempt, answer, 5, "submitted")
+        edit_game(self.db, 1, {"Black": "Bob", "Event": "Open", "Result": "1-0", "TimeClass": "blitz"})
+        self.assertEqual(self.db.execute("SELECT pgn, opponent, time_class, class_source FROM games").fetchone(),
+                         (text, "Bob", "blitz", "manual"))
+        copied = export_pgn(self.db, 1)
+        self.assertIn('[White "Alice"]', copied)
+        self.assertIn('[Event "Open"]', copied)
+        self.assertIn("1. e4 {plan} (1. d4 d5) e5 1-0", copied)
+        self.assertIn("Alice", game_heading(self.db, attempt))
+        self.assertIn("Bob", game_heading(self.db, attempt))
+        self.assertEqual(load(self.db, attempt), (answer, 5, "submitted"))
+        with self.assertRaises(ValueError):
+            edit_game(self.db, 1, {"FEN": "invalid"})
+
     def test_statistics_filter_is_independent_for_mixed_sessions(self):
         app = QApplication.instance() or QApplication(["test", "-platform", "offscreen"])
         import_pgn(self.db, '[TimeControl "180"]\n\n1. e4 e5 *', False)

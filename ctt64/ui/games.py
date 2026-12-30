@@ -1,6 +1,7 @@
 """Browse one player's game collection and manage exclusions for future training."""
 
 import io
+import json
 import sqlite3
 from collections import Counter
 from datetime import datetime, timezone
@@ -14,6 +15,9 @@ from PySide6.QtWidgets import (
 )
 
 from ctt64.library.sessions import LOCAL_PGN, set_games_excluded
+from ctt64.library.pgn import corrected_pgn
+from ctt64.library.sync import edit_game, export_pgn
+from .pgn import PgnDialog
 from .time_classes import TimeClasses
 
 
@@ -25,20 +29,29 @@ class Game(NamedTuple):
 
 
 class GameRows(QAbstractTableModel):
-    columns = ("Date", "Opponent", "Side", "Result", "Opening", "Time control", "Training", "Class")
+    columns = ("Date", "Opponent", "Side", "Result", "Opening", "Time control", "Training",
+               "Class", "White", "Black", "Event")
 
     def __init__(self, db, player):
         super().__init__()
+        self.query = ""
+        self.status = "All games"
+        self.reload(db, player)
+        self.rows = self.games.copy()
+        self.speeds = {game.speed for game in self.games}
+
+    def reload(self, db, player):
         self.games = []
         zone = timezone.utc if player == LOCAL_PGN else None
         games = db.execute("""
-            SELECT id, end_time, opponent, black, opening, time_control, excluded, pgn, time_class
+            SELECT id, end_time, opponent, black, opening, time_control, excluded, pgn, time_class, edits
             FROM games WHERE player=? ORDER BY id DESC
         """, (player,))
-        for game_id, end, opponent, black, opening, clock, excluded, pgn, speed in games:
+        for game_id, end, opponent, black, opening, clock, excluded, pgn, speed, edits in games:
+            pgn = corrected_pgn(pgn, json.loads(edits))
             day = datetime.fromtimestamp(end, zone).date().isoformat() if end else "Undated"
-            headers = chess.pgn.read_headers(io.StringIO(pgn))
-            result = headers.get("Result") if headers else None
+            headers = chess.pgn.read_headers(io.StringIO(pgn)) or {}
+            result = headers.get("Result")
             if not result or result == "*":
                 # Most headerless PGNs end with a result token. Avoid replaying the whole archive.
                 parts = pgn.rsplit(None, 1)
@@ -53,11 +66,12 @@ class GameRows(QAbstractTableModel):
                 outcome = "Win" if result == win else "Loss"
             fields = [day, opponent, "Black" if black else "White", outcome, opening, clock,
                       "Excluded" if excluded else "Included", speed.title()]
+            for color in ("White", "Black"):
+                name = headers.get(color, "?")
+                elo = headers.get(color + "Elo", "")
+                fields.append(f"{name} ({elo})" if elo.isdecimal() else name)
+            fields.append(headers.get("Event", "?"))
             self.games.append(Game(game_id, end, speed, fields))
-        self.rows = self.games.copy()
-        self.query = ""
-        self.status = "All games"
-        self.speeds = {game.speed for game in self.games}
 
     def rowCount(self, parent=None):
         return len(self.rows)
@@ -114,7 +128,7 @@ class Games(QDialog):
         layout.addWidget(self.speeds)
         filters = QHBoxLayout()
         layout.addLayout(filters)
-        self.search = QLineEdit(placeholderText="Search by opponent, date or opening", accessibleName="Search games")
+        self.search = QLineEdit(placeholderText="Search players, event, date or opening", accessibleName="Search games")
         self.search.setClearButtonEnabled(True)
         filters.addWidget(self.search, 1)
         self.status = QComboBox(accessibleName="Training status")
@@ -132,6 +146,9 @@ class Games(QDialog):
         for column, width in enumerate((112, 160, 84, 86, 220, 130, 113)):
             header.resizeSection(column, width)
         header.setSectionResizeMode(4, QHeaderView.Stretch)
+        for column, width in enumerate((98, 165, 165, 200), 7):
+            header.resizeSection(column, width)
+        header.moveSection(7, 2)
         self.table.setSelectionBehavior(QTableView.SelectRows)
         self.table.setSelectionMode(QTableView.ExtendedSelection)
         self.table.sortByColumn(0, Qt.DescendingOrder)
@@ -150,6 +167,10 @@ class Games(QDialog):
             actions.addWidget(button)
         self.exclude.clicked.connect(lambda: self.set_excluded(True))
         self.restore.clicked.connect(lambda: self.set_excluded(False))
+        self.edit = QPushButton("Edit game information")
+        self.edit.setVisible(player == LOCAL_PGN)
+        self.edit.clicked.connect(self.edit_game)
+        filters.addWidget(self.edit)
         close = QPushButton("Done", objectName="primary")
         close.clicked.connect(self.accept)
         actions.addWidget(close)
@@ -167,6 +188,7 @@ class Games(QDialog):
 
     def update_actions(self):
         selected = self.selected_games()
+        self.edit.setEnabled(len(selected) == 1)
         self.exclude.setEnabled(any(game.fields[6] == "Included" for game in selected))
         self.restore.setEnabled(any(game.fields[6] == "Excluded" for game in selected))
         if not self.model.games:
@@ -175,6 +197,27 @@ class Games(QDialog):
             self.count.setText("No matches. Try another search or filter.")
         else:
             self.count.setText(f"{len(self.model.rows)} of {len(self.model.games)} games  ·  {len(selected)} selected")
+
+    def edit_game(self):
+        game_id = self.selected_games()[0].id
+        dialog = PgnDialog(self, existing=export_pgn(self.db, game_id))
+        while dialog.exec():
+            try:
+                edit_game(self.db, game_id, dialog.changes())
+            except sqlite3.IntegrityError:
+                QMessageBox.warning(self, "Duplicate game", "That game already exists in this collection.")
+            except (ValueError, sqlite3.Error) as error:
+                QMessageBox.warning(self, "Cannot edit game", str(error))
+            else:
+                self.reload()
+                break
+        dialog.deleteLater()
+
+    def reload(self):
+        self.model.reload(self.db, self.player)
+        self.speeds.show_counts(Counter(g.speed for g in self.model.games))
+        header = self.table.horizontalHeader()
+        self.model.sort(header.sortIndicatorSection(), header.sortIndicatorOrder())
 
     def set_excluded(self, excluded):
         selected = self.selected_games()

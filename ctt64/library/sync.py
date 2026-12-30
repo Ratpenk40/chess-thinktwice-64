@@ -15,6 +15,7 @@ import chess.pgn
 
 from ctt64.analysis.metrics import loss
 from .sessions import LOCAL_PGN, category, index_game
+from .pgn import corrected_pgn, game_texts, read_game
 from .time_controls import TIME_CLASSES, classify
 
 
@@ -95,6 +96,8 @@ def initialize(db: sqlite3.Connection):
             db.execute("BEGIN")
             db.execute("ALTER TABLE reports ADD COLUMN complete INTEGER NOT NULL DEFAULT 1")
             db.execute("ALTER TABLE reports ADD COLUMN updated_utc TEXT")
+    if "edits" not in {row[1] for row in db.execute("PRAGMA table_info(games)")}:
+        db.execute("ALTER TABLE games ADD COLUMN edits TEXT NOT NULL DEFAULT '{}'")
     if "excluded" not in {row[1] for row in db.execute("PRAGMA table_info(games)")}:
         db.execute("ALTER TABLE games ADD COLUMN excluded INTEGER NOT NULL DEFAULT 0")
     if "full_screen" not in {row[1] for row in db.execute("PRAGMA table_info(selection)")}:
@@ -242,18 +245,8 @@ def store_game(db, game, black, values, time_class, source):
     return bool(result.rowcount)
 
 
-def import_pgn(db, text: str, black: bool):
-    text = text.strip().lstrip("\ufeff")
-    stream = io.StringIO(text)
-    game = chess.pgn.read_game(stream)
-    if not game or game.errors or not game.next() or any(not move for move in game.mainline_moves()):
-        raise ValueError("Paste a PGN with legal moves from a standard game.")
-    if chess.pgn.read_game(stream) is not None:
-        raise ValueError("Paste one game at a time.")
+def local_values(game, black):
     headers = game.headers
-    if (headers.variant() != chess.Board or headers.is_chess960()
-            or game.board().fen() != chess.STARTING_FEN):
-        raise ValueError("Use standard chess from the normal starting position.")
     if black and game.end().ply() < 2:
         raise ValueError("This game has no Black moves. Choose White.")
 
@@ -269,10 +262,74 @@ def import_pgn(db, text: str, black: bool):
     identity = json.dumps([headers["White"], headers["Black"], day, moves])
     key = hashlib.sha256(identity.encode()).hexdigest()
     opponent = headers["White" if black else "Black"]
-    values = (LOCAL_PGN, key, end, headers.get("TimeControl", "?"), opening_name(game),
-              opponent, black, game.end().ply(), text)
+    return key, end, headers.get("TimeControl", "?"), opponent
+
+
+def import_pgn(db, text: str, black: bool, *, changes=None, player=LOCAL_PGN):
+    text = text.strip().lstrip("\ufeff")
+    game = read_game(corrected_pgn(text, changes))
+    key, end, clock, opponent = local_values(game, black)
+    speed, source = classify(game.headers)
+    values = (player, key, end, clock, opening_name(game), opponent, black, game.end().ply(), text)
     with db:
-        return store_game(db, game, black, values, *classify(headers))
+        added = store_game(db, game, black, values, speed, source)
+        if added and changes:
+            db.execute("UPDATE games SET edits=?, class_source=? WHERE player=? AND game_key=?",
+                       (json.dumps(changes), "manual" if changes.get("TimeClass") else source, player, key))
+        return added
+
+
+def export_pgn(db, game_id):
+    text, edits = db.execute("SELECT pgn, edits FROM games WHERE id=?", (game_id,)).fetchone()
+    return corrected_pgn(text, json.loads(edits))
+
+
+def edit_game(db, game_id, changes):
+    with db:
+        db.execute("BEGIN IMMEDIATE")
+        player, black, text, saved = db.execute(
+            "SELECT player, black, pgn, edits FROM games WHERE id=?", (game_id,)).fetchone()
+        if player != LOCAL_PGN:
+            raise ValueError("Only local PGN games can be edited.")
+        edits = {**json.loads(saved), **changes}
+        game = read_game(corrected_pgn(text, edits))
+        key, end, clock, opponent = local_values(game, black)
+        speed, source = classify(game.headers)
+        if edits.get("TimeClass"):
+            source = "manual"
+        db.execute("""UPDATE games SET edits=?, game_key=?, end_time=?, time_control=?, opponent=?,
+                      time_class=?, class_source=? WHERE id=?""",
+                   (json.dumps(edits), key, end, clock, opponent, speed, source, game_id))
+
+
+def import_games(db, text, player, side, name=""):
+    counts = Counter()
+    issues = []
+    for number, (headers, raw) in enumerate(game_texts(text), 1):
+        names = [headers.get(color, "?").strip() for color in ("White", "Black")]
+        black = side == "Black"
+        reason = ""
+        try:
+            if headers.variant() != chess.Board or headers.is_chess960():
+                reason = "Variant"
+        except ValueError:
+            reason = "Variant"
+        if not reason and side == "Match player":
+            matches = [value.casefold() == name.strip().casefold() for value in names]
+            if not name or name == "?" or sum(matches) != 1:
+                reason = "Unmatched"
+            black = matches[1]
+        detail = ""
+        if not reason:
+            try:
+                if not import_pgn(db, raw, black, player=player):
+                    reason = "Duplicate"
+            except (ValueError, IndexError, OverflowError, OSError) as error:
+                reason, detail = "Invalid", str(error)
+        counts[reason or "Imported"] += 1
+        if reason:
+            issues.append(f"{number}. {names[0]} vs {names[1]} — {reason} {detail}".rstrip())
+    return counts, issues
 
 
 def game_values(record: dict, player: str, start: int, stop: int):
