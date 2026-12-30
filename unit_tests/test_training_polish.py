@@ -41,6 +41,17 @@ class TrainingPolishTests(unittest.TestCase):
         self.assertEqual(w.cards[0].move.text(), "e4")
         self.assertTrue(w.rect().contains(w.picker.mapTo(w, w.picker.rect().bottomRight())))
 
+    def test_short_exam_can_give_more_space_to_branches_above_editor(self):
+        w = self.window
+        w.resize(1180, 750)
+        w.branches.click()
+        self.app.processEvents()
+        height = w.tree.height()
+        w.tree_editor.moveSplitter(w.branch_panel.height() + 40, 1)
+        self.app.processEvents()
+        self.assertGreaterEqual(w.tree.height(), height + 35)
+        self.assertGreaterEqual(w.editor.height(), 80)
+
     def test_keyboard_can_review_a_branch_and_return_to_the_written_move(self):
         w = self.window
         card = w.cards[0]

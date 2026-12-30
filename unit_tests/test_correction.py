@@ -6,13 +6,15 @@ from unittest.mock import patch
 import chess
 from PySide6.QtCore import Qt
 from PySide6.QtTest import QTest
-from PySide6.QtWidgets import QApplication, QCheckBox
+from PySide6.QtWidgets import QApplication, QCheckBox, QSplitter, QToolButton
 
-from ctt64.training.decision import save
+from ctt64.analysis.correction import ReviewBoard
 from ctt64.analysis.engine import Analysis
 from ctt64.analysis.review import Comparison, compare
 from ctt64.library.sessions import start_session
 from ctt64.library.sync import import_pgn, initialize
+from ctt64.training.decision import save
+from ctt64.ui.board_settings import BoardSettings
 
 
 class CorrectionTests(unittest.TestCase):
@@ -42,6 +44,56 @@ class CorrectionTests(unittest.TestCase):
         dialog = Comparison(None, self.config, self.report, self.answers, ranked=ranked)
         self.addCleanup(dialog.close)
         return dialog
+
+    def test_evaluation_tracks_each_board_and_clears_on_unscored_engine_moves(self):
+        self.report["paths"]["Candidate 1, line 1"][1]["score"] = -200
+        self.report["paths"]["Best play"][1]["score"] = "White mates in 3"
+        self.report["engine_lines"] = [
+            dict(score=53, pv=["d2d4"]), dict(score=18, pv=["e2e4", "c7c5"]),
+        ]
+        dialog = self.open()
+        self.assertEqual(dialog.overview.board.bar.accessibleDescription(), "+0.53")
+        self.assertEqual([board.bar.accessibleDescription() for board in dialog.linked.boards],
+                         ["-2.00", "White mates in 3"])
+        view = dialog.branches
+        view.tree.setCurrentItem(view.tree.topLevelItem(0).child(0))
+        self.assertEqual(view.board.bar.accessibleDescription(), "-2.00")
+        dialog.select_engine(1, 1)
+        self.assertEqual(dialog.board.bar.accessibleDescription(), "-2.00")
+        dialog.next.click()
+        self.assertEqual(dialog.board.bar.accessibleDescription(), "Pending")
+
+    def test_hiding_a_scored_line_keeps_its_evaluation_on_a_shared_engine_move(self):
+        self.report["paths"]["Candidate 1, line 1"][1]["score"] = -125
+        self.report["engine_lines"] = [
+            dict(score=53, pv=["d2d4"]), dict(score=22, pv=["e2e4", "c7c5"]),
+        ]
+        view = self.open().branches
+        view.sources["Engine #2"].click()
+        view.tree.setCurrentItem(view.tree.topLevelItem(0).child(0))
+        view.sources["Your lines"].click()
+        view.sources["Original game"].click()
+        self.assertEqual(view.board.bar.accessibleDescription(), "-1.25")
+        view.tree.setCurrentItem(view.tree.currentItem().child(0))
+        self.assertEqual(view.board.bar.accessibleDescription(), "Pending")
+
+    def test_black_bar_grows_from_bottom_and_unscored_has_no_advantage(self):
+        board = ReviewBoard(chess.BLACK, None)
+        position = chess.Board()
+        position.push_san("e4")
+        bar = board.bar
+        bar.resize(bar.width(), 300)
+        for score, black_ahead in ((200, True), (-200, False), ("Black mates in 3", True),
+                                   ("White wins", False)):
+            board.show_position(position, score=score)
+            center = bar.grab().toImage().pixelColor(10, 150)
+            self.assertEqual(center.lightness() < 128, black_ahead)
+        board.show_position(position, score=0)
+        image = bar.grab().toImage()
+        self.assertGreater(image.pixelColor(10, 149).lightness(), image.pixelColor(10, 151).lightness())
+        board.show_position(position, score=None)
+        image = bar.grab().toImage()
+        self.assertEqual(image.pixelColor(10, 50), image.pixelColor(10, 250))
 
     def test_overview_opens_with_ranks_and_notes(self):
         dialog = self.open()
@@ -154,6 +206,57 @@ class CorrectionTests(unittest.TestCase):
         for box in dialog.branches.findChildren(QCheckBox):
             self.assertEqual(box.visibleRegion().boundingRect(), box.rect())
             self.assertGreaterEqual(box.width(), box.sizeHint().width())
+
+    def test_branch_dividers_resize_board_and_notes_and_reopen_at_saved_split(self):
+        def show_branches():
+            dialog = Comparison(None, self.config, self.report, self.answers,
+                                board_settings=BoardSettings(self.db, "player"))
+            self.addCleanup(dialog.close)
+            dialog.views.setCurrentWidget(dialog.branches)
+            dialog.resize(1200, 800)
+            dialog.show()
+            self.app.processEvents()
+            return dialog.branches
+
+        view = show_branches()
+        self.assertLess(view.board.width(), 480)
+        height = view.tree.height()
+        panes = {s.orientation(): s for s in view.findChildren(QSplitter)}
+        panes[Qt.Horizontal].moveSplitter(360, 1)
+        panes[Qt.Vertical].moveSplitter(height - 70, 1)
+        self.app.processEvents()
+        self.assertLess(view.board.width(), 360)
+        self.assertEqual(view.board.width(), view.board.height())
+        self.assertEqual(view.board.height(), view.board.bar.height())
+        self.assertLess(view.tree.height(), height)
+        reopened = show_branches()
+        self.assertAlmostEqual(reopened.board.width(), view.board.width(), delta=2)
+        self.assertAlmostEqual(reopened.tree.height(), view.tree.height(), delta=2)
+
+    def test_branch_zoom_fits_and_keeps_cards_clickable(self):
+        dialog = self.open()
+        view = dialog.branches
+        dialog.views.setCurrentWidget(view)
+        dialog.resize(900, 600)
+        dialog.show()
+        self.app.processEvents()
+        tree = view.tree
+        buttons = {b.text(): b for b in view.findChildren(QToolButton)}
+        root = tree.topLevelItem(0)
+        width = tree.visualItemRect(root).width()
+        buttons["+"].click()
+        self.assertGreater(tree.visualItemRect(root).width(), width)
+        buttons["Fit width"].click()
+        self.assertEqual(tree.horizontalScrollBar().maximum(), 0)
+        buttons["Fit all"].click()
+        self.app.processEvents()
+        self.assertEqual(tree.verticalScrollBar().maximum(), 0)
+        leaf = tree.visualItemRect(root.child(0).child(0).child(1))
+        self.assertTrue(tree.viewport().rect().contains(leaf))
+        QTest.mouseClick(tree.viewport(), Qt.LeftButton, pos=leaf.center())
+        self.assertIn("Pressure", view.notes.toPlainText())
+        buttons["100%"].click()
+        self.assertEqual(tree.visualItemRect(root).width(), width)
 
     def test_clicking_a_sibling_variation_card_updates_the_review_board(self):
         dialog = self.open()

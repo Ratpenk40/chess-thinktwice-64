@@ -37,14 +37,22 @@ Keep the board and answer editor side by side when space permits. Show the side 
 - **View.** Show as branches switches the same answer between written lines and a tree. Preserve ranks, comments, reasons, incomplete text and the active line. Keep invalid text editable in the written view. Draw only legal prefixes. Switching views never submits, changes rank or resets time.
 - **Exploration.** Selecting a node in interactive mode replays to that position. A different move there forks the line. For example, after recording g4 b5 g5, select g4 and play Rc8 to keep both replies. Reusing a shared prefix must never silently replace another comment or continuation.
 - **Ranking.** Give candidates and opponent replies an explicit order using drag or arrow controls. Mark candidate one as the decision. Moving a candidate moves its entire subtree and notes. Browsing the tree leaves ranks unchanged.
-- **Limits.** Up to five candidates, three complete continuation paths per candidate and ten plies including the candidate. Collapse inactive branches and show board previews only for the selection. Explain a limit before accepting another move and preserve the draft. Existing longer answers remain accessible.
+- **Limits.** Up to five candidates, three complete continuation paths per candidate and ten plies including the candidate. **Expand all** starts on. Turn it off to collapse inactive candidates. Only the selection gets a board preview. Explain a limit before accepting another move and preserve the draft. Existing longer answers remain accessible.
 - **Strict calculation.** Keep both answer views available as notation. Suppress movable pieces, board previews, replay and comparison until feedback unlocks.
+
+## Branch layout
+
+Training and Stockfish review start with about 40% of the width for the board and 60% for the tree. Drag the divider beside the board or the one below the tree. Each player’s divider positions are saved separately for training and review.
+
+Zoom with **−**, **+** or Ctrl+mouse wheel. Click the percentage to reset to 100%. **Fit width** keeps all branches side by side and allows vertical scrolling. **Fit all** shows the entire expanded tree. Each candidate has a color and a heavier line marks the selected path.
 
 ## History
 
 Select a finished or cancelled session and choose **Delete session**. Show the player and session in a **Yes / No** confirmation with **No** selected. Deleting removes the session’s answers, times and reports, then refreshes History and Statistics. Keep games, flags, cached searches and drafts. If Stockfish is still reviewing that session, ask the player to retry when it finishes.
 
 ## Correction and statistics
+
+The bar to the left of each Stockfish review board follows the displayed position. The player’s color is at the bottom. Positive scores favor the player and negative scores favor the opponent. The bar is split evenly at zero and changes more slowly for large advantages. **M3** means the indicated side mates in three. A dash means no evaluation is available for that position.
 
 Show the engine version, preset, perspective, decision and continuation depth limits, line count, threads and time limit on every review tab. **Engine settings** opens the recorded limits for editing. **Analyse again** tries changes in this review and returns to the same tab. A cancelled or failed search leaves the previous view intact. Set defaults for future reviews under **Settings → Stockfish**.
 

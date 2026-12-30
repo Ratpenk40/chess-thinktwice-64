@@ -17,7 +17,7 @@ from ctt64.library.sessions import set_games_excluded
 from ctt64.training.decision import load
 from ctt64.ui.appearance import COMBO_STYLE, FullScreenSwitch
 from ctt64.ui.board_settings import BoardSettings, palette_button
-from .correction import Branches, LinkedLines, Overview, ReviewBoard, ScrollablePage, scrolled_notes
+from .correction import Branches, LinkedLines, Overview, ReviewBoard, ScrollablePage, position_score, scrolled_notes
 from .engine import comparison_preview, saved_comparison
 from .metrics import decision_metrics, numeric, score_text, session_time_text, summary_from_metrics, time_text
 from .screen import review_options, review_preset, run_engine
@@ -369,7 +369,7 @@ class Comparison(QDialog):
         notes.setFixedHeight(notes.minimumHeight())
         plots.addWidget(notes)
         self.board = ReviewBoard(self.color, board_settings)
-        left.addWidget(self.board, alignment=Qt.AlignHCenter)
+        left.addLayout(self.board.row)
         controls = QHBoxLayout()
         left.addLayout(controls)
         self.start = QToolButton()
@@ -464,18 +464,18 @@ class Comparison(QDialog):
 
     def resizeEvent(self, event):
         super().resizeEvent(event)
-        side = max(200, min(self.width() // 2 - 48, self.height() - 212))
+        bar_width = self.board.bar.width() + self.board.row.spacing()
+        side = max(200, min(self.width() // 2 - 48 - bar_width, self.height() - 212))
         self.overview.board.setFixedSize(side, side)
-        self.branches.board.setFixedSize(side, side)
         pair = max(200, min(side, self.height() - 285))
         for board in self.linked.boards:
             board.setFixedSize(pair, pair)
         # Leave room for the plot toolbar beside the board and navigation below it.
-        detail = max(200, min(self.width() * 46 // 100, self.height() - 240))
+        detail = max(200, min(self.width() * 46 // 100 - bar_width, self.height() - 240))
         self.board.setFixedSize(detail, detail)
         tools = [self.plot_mode, *self.toggles.values()]
         required = sum(tool.sizeHint().width() + self.plot_lines.spacing() for tool in tools)
-        wrap = required > self.width() - detail - 40
+        wrap = required > self.width() - detail - bar_width - 40
         self.plot_lines.setDirection(QBoxLayout.TopToBottom if wrap else QBoxLayout.LeftToRight)
 
     def show_lines(self):
@@ -665,7 +665,7 @@ class Comparison(QDialog):
             return
         (name, ply), point = self.points[row]
         move = chess.Move.from_uci(point["uci"]) if ply else None
-        self.display(name, ply, len(self.report["paths"][name]) - 1, point["fen"], move)
+        self.display(name, ply, len(self.report["paths"][name]) - 1, point["fen"], move, point["score"])
 
     def select_engine(self, rank, ply):
         board = self.root.copy()
@@ -673,7 +673,9 @@ class Comparison(QDialog):
         for uci in moves[:ply]:
             board.push_uci(uci)
         self.grid.setCurrentCell(-1, -1)
-        self.display(f"Engine #{rank + 1}", ply, len(moves), board.fen(), board.peek() if ply else None, rank)
+        fen = board.fen()
+        score = position_score(self.report["paths"], ply, fen)
+        self.display(f"Engine #{rank + 1}", ply, len(moves), fen, board.peek() if ply else None, score, rank)
 
     def step(self, delta):
         if not 0 <= self.ply + delta <= self.length:
@@ -683,7 +685,7 @@ class Comparison(QDialog):
         else:
             self.grid.selectRow(self.grid.currentRow() + delta)
 
-    def display(self, name, ply, length, fen, move, rank=None):
+    def display(self, name, ply, length, fen, move, score, rank=None):
         self.selected_line = name
         self.engine_rank = rank
         self.ply, self.length, self.fen = ply, length, fen
@@ -694,7 +696,7 @@ class Comparison(QDialog):
         self.next.setEnabled(ply < length)
         end = " · End" if ply == length and length else ""
         self.location.setText(f"{name}   {ply}/{length}{end}")
-        self.board.show_position(chess.Board(fen), lastmove=move)
+        self.board.show_position(chess.Board(fen), score=score, lastmove=move)
         self.mark_selection()
 
     def mark_selection(self):

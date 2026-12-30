@@ -4,7 +4,7 @@ import unittest
 import chess
 from PySide6.QtCore import QPoint, Qt
 from PySide6.QtTest import QTest
-from PySide6.QtWidgets import QApplication, QLabel, QPushButton
+from PySide6.QtWidgets import QApplication, QLabel, QPushButton, QSplitter
 
 from ctt64.library.sync import import_pgn, initialize
 from ctt64.training.decision import load
@@ -160,6 +160,49 @@ class VariationTests(unittest.TestCase):
         self.assertFalse(tree.currentItem().icon(0).isNull())
         self.assertTrue(tree.topLevelItem(0).child(0).icon(0).isNull())
         self.assertEqual(card.lines[1][1].text(), "Sicilian")
+
+    def test_training_split_applies_only_in_branches_and_survives_reopening(self):
+        window = self.start()
+        window.resize(1180, 800)
+        self.app.processEvents()
+        written = window.board.width()
+        window.branches.click()
+        self.app.processEvents()
+        self.assertLess(window.board.width(), written)
+        panes = {s.orientation(): s for s in window.findChildren(QSplitter)}
+        panes[Qt.Horizontal].moveSplitter(355, 1)
+        panes[Qt.Vertical].moveSplitter(250, 1)
+        self.app.processEvents()
+        self.assertAlmostEqual(window.board.width(), 355, delta=2)
+        self.assertEqual(window.board.width(), window.board.height())
+        height = window.tree.height()
+        window.branches.click()
+        self.app.processEvents()
+        self.assertEqual(window.board.width(), written)
+        window.branches.click()
+        window.close()
+        self.home.resume.click()
+        reopened = self.home.training
+        self.addCleanup(reopened.close)
+        reopened.resize(1180, 800)
+        self.app.processEvents()
+        self.assertAlmostEqual(reopened.board.width(), 355, delta=2)
+        self.assertAlmostEqual(reopened.tree.height(), height, delta=2)
+
+    def test_expand_all_changes_visibility_without_changing_the_answer(self):
+        window = self.start()
+        window.cards[0].move.setText("e4")
+        window.cards[0].lines[0][0].setText("e5 Nf3")
+        window.add_candidate(dict(move="d4", lines=[["d5", ""]]))
+        before = [card.answer() for card in window.cards]
+        window.branches.setChecked(True)
+        tree = window.tree
+        self.assertTrue(tree.topLevelItem(0).isExpanded())
+        self.assertTrue(tree.topLevelItem(1).isExpanded())
+        window.expand_all.click()
+        self.assertFalse(tree.topLevelItem(0).isExpanded())
+        self.assertTrue(tree.topLevelItem(1).isExpanded())
+        self.assertEqual([card.answer() for card in window.cards], before)
 
     def test_branch_labels_show_move_number_and_side(self):
         window = self.start()

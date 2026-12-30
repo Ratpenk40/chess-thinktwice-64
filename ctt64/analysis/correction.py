@@ -1,8 +1,10 @@
 """Read-only views of an engine report and the original submitted answer."""
 
+import math
+
 import chess.svg
 from PySide6.QtCore import Qt
-from PySide6.QtGui import QColor, QShortcut
+from PySide6.QtGui import QColor, QPainter, QShortcut
 from PySide6.QtSvgWidgets import QSvgWidget
 from PySide6.QtWidgets import (
     QApplication, QCheckBox, QComboBox, QHBoxLayout, QHeaderView, QLabel, QPlainTextEdit, QSlider,
@@ -11,8 +13,8 @@ from PySide6.QtWidgets import (
 
 from ctt64.ui.appearance import board_svg
 from ctt64.ui.board_style import BoardStyle
-from ctt64.ui.branches import BranchTree
-from .metrics import decision_metrics, score_text
+from ctt64.ui.branches import BranchBoardPane, BranchSplitter, BranchTree
+from .metrics import decision_metrics, numeric, score_text
 
 
 class ScrollablePage(QScrollArea):
@@ -39,17 +41,84 @@ def scrolled_notes(label):
     return area
 
 
+def position_score(paths, ply, fen):
+    """Engine previews may share evaluated positions with other lines, even hidden ones."""
+    for path in paths.values():
+        if ply < len(path) and path[ply]["fen"] == fen and path[ply].get("score") is not None:
+            return path[ply]["score"]
+    return None
+
+
+class EvaluationBar(QWidget):
+    def __init__(self, orientation):
+        super().__init__()
+        self.orientation = orientation
+        self.setFixedWidth(44)
+        self.setAccessibleName("Position evaluation")
+        self.set_score(None)
+
+    def set_score(self, score):
+        text = score_text(score)
+        self.setAccessibleDescription(text)
+        self.setToolTip(text)
+        # Scores already favor the player at the bottom, including when playing Black.
+        if numeric(score):
+            self.share = (1 + math.tanh(score / 500)) / 2
+            self.label = text
+        elif score and score.startswith(("White ", "Black ")):
+            self.share = int(score.startswith("White") == self.orientation)
+            self.label = "M" + score.split()[-1] if "mates in" in score else "Win"
+        else:
+            self.share = None
+            self.label = "—"
+        self.update()
+
+    def paintEvent(self, event):
+        paint = QPainter(self)
+        rect = self.rect()
+        if self.share is None:
+            paint.fillRect(rect, self.palette().alternateBase())
+            paint.setPen(self.palette().text().color())
+            paint.drawText(rect, Qt.AlignCenter, self.label)
+        else:
+            white, black = QColor("#fafafa"), QColor("#20232b")
+            bottom, top = (white, black) if self.orientation else (black, white)
+            split = round(self.height() * (1 - self.share))
+            paint.fillRect(rect, top)
+            paint.fillRect(0, split, self.width(), self.height() - split, bottom)
+            ahead = self.share >= .5
+            paint.setPen(top if ahead else bottom)
+            font = self.font()
+            font.setBold(True)
+            font.setPixelSize(12)
+            paint.setFont(font)
+            while paint.fontMetrics().horizontalAdvance(self.label) > self.width() - 4 and font.pixelSize() > 8:
+                font.setPixelSize(font.pixelSize() - 1)
+                paint.setFont(font)
+            paint.drawText(rect.adjusted(0, 5, 0, -5),
+                           Qt.AlignHCenter | (Qt.AlignBottom if ahead else Qt.AlignTop), self.label)
+        paint.setPen(self.palette().mid().color())
+        paint.drawRect(rect.adjusted(0, 0, -1, -1))
+
+
 class ReviewBoard(QSvgWidget):
     """Retain each tab's position and overlays while the board appearance changes."""
 
     def __init__(self, orientation, settings):
         super().__init__()
         self.orientation = orientation
+        self.bar = EvaluationBar(orientation)
+        self.row = QHBoxLayout()
+        self.row.setSpacing(6)
+        self.row.setAlignment(Qt.AlignCenter)
+        self.row.addWidget(self.bar)
+        self.row.addWidget(self)
         self.board_style = settings.current if settings else BoardStyle()
         if settings is not None:
             settings.changed.connect(self.redraw)
 
-    def show_position(self, board, *, lastmove=None, arrows=()):
+    def show_position(self, board, *, score, lastmove=None, arrows=()):
+        self.bar.set_score(score)
         self.position = board
         self.lastmove = lastmove
         self.arrows = arrows
@@ -74,7 +143,7 @@ class Overview(ScrollablePage):
         layout.addLayout(left)
         left.addWidget(QLabel("White to move" if root.turn else "Black to move", objectName="section"))
         self.board = ReviewBoard(root.turn, board_settings)
-        left.addWidget(self.board)
+        left.addLayout(self.board.row)
         self.legend = QLabel(wordWrap=True, alignment=Qt.AlignCenter)
         left.addWidget(self.legend)
         left.addStretch()
@@ -141,7 +210,7 @@ class Overview(ScrollablePage):
         elif best:
             headline = f"Stockfish preferred {self.root.san(self.root.parse_uci(best))}."
         self.headline.setText(headline)
-        self.board.show_position(self.root, arrows=arrows)
+        self.board.show_position(self.root, score=report["best"], arrows=arrows)
         self.ranks.clear()
         rows = [(row["move"], row["score"]) for row in choices]
         for move, score in [(best, report["best"]), (report["actual"], report["game_score"])]:
@@ -185,21 +254,22 @@ class Branches(ScrollablePage):
         self.comments = notes
         layout = QHBoxLayout(self.widget())
         layout.setContentsMargins(24, 20, 24, 16)
-        layout.setSpacing(28)
-        left = QVBoxLayout()
+        self.board = ReviewBoard(color, board_settings)
+        board_pane = BranchBoardPane(self.board, 200, 90, self.board.bar.width() + self.board.row.spacing())
+        left = QVBoxLayout(board_pane)
+        left.setContentsMargins(0, 0, 0, 0)
         left.setSpacing(14)
         left.setAlignment(Qt.AlignTop)
-        layout.addLayout(left)
         self.position = QLabel(objectName="section")
         left.addWidget(self.position)
-        self.board = ReviewBoard(color, board_settings)
-        left.addWidget(self.board)
+        left.addLayout(self.board.row)
         self.copy = QToolButton(text="Copy selected FEN")
         self.copy.clicked.connect(lambda: QApplication.clipboard().setText(self.fen))
         left.addWidget(self.copy)
-        right = QVBoxLayout()
-        right.setSpacing(14)
-        layout.addLayout(right, 1)
+        tree_pane = QWidget()
+        right = QVBoxLayout(tree_pane)
+        right.setContentsMargins(0, 0, 0, 0)
+        right.setSpacing(8)
         controls = QHBoxLayout()
         right.addLayout(controls)
         alternatives = QHBoxLayout()
@@ -215,11 +285,16 @@ class Branches(ScrollablePage):
         self.tree = BranchTree()
         self.tree.setAccessibleName("Variation tree")
         self.tree.currentItemChanged.connect(self.select)
-        right.addWidget(self.tree, 4)
-        right.addWidget(QLabel("Your notes", objectName="notesTitle"))
+        right.addLayout(self.tree.controls)
+        notes_pane = QWidget()
+        notes = QVBoxLayout(notes_pane)
+        notes.setContentsMargins(0, 4, 0, 0)
+        notes.addWidget(QLabel("Your notes", objectName="notesTitle"))
         self.notes = QPlainTextEdit(readOnly=True)
         self.notes.setPlaceholderText("Select a move to see your notes.")
-        right.addWidget(self.notes, 1)
+        notes.addWidget(self.notes)
+        right.addWidget(BranchSplitter(Qt.Vertical, self.tree, notes_pane, board_settings, "review notes", .78), 1)
+        layout.addWidget(BranchSplitter(Qt.Horizontal, board_pane, tree_pane, board_settings, "review board", .4))
 
     def refresh(self, report):
         self.paths = report["paths"].copy()
@@ -244,7 +319,7 @@ class Branches(ScrollablePage):
                 san = board.san(move)
                 board.push(move)
                 path.append(dict(uci=uci, san=san, fen=board.fen()))
-            # Only the root score is available for these alternatives.
+            # The line estimate belongs to the root, never to a later position.
             toggle.setText(f"#{rank}  {path[1]['san']}  {score_text(line['score'])}")
             toggle.setToolTip(f"Stockfish line #{rank}")
             self.paths[name] = path
@@ -270,6 +345,10 @@ class Branches(ScrollablePage):
                     parent = nodes[prefix]
                     prefix += (point["uci"],)
                     if prefix not in nodes:
+                        if point.get("score") is None:
+                            value = position_score(self.paths, len(prefix), point["fen"])
+                            if value is not None:
+                                point = dict(point, score=value)
                         score = score_text(point["score"]) if "score" in point else ""
                         nodes[prefix] = QTreeWidgetItem(parent, [point["san"], "", score])
                         nodes[prefix].setData(0, Qt.UserRole, prefix)
@@ -294,7 +373,7 @@ class Branches(ScrollablePage):
         self.fen = point["fen"]
         self.position.setText(f"After {point['san']}" if prefix else "Starting position")
         move = chess.Move.from_uci(prefix[-1]) if prefix else None
-        self.board.show_position(chess.Board(self.fen), lastmove=move)
+        self.board.show_position(chess.Board(self.fen), score=point.get("score"), lastmove=move)
         notes = [f"{name}   ·   {self.comments[name]}" for name in self.sources_by_prefix[prefix]
                  if self.comments.get(name)]
         self.notes.setPlainText("\n".join(notes))
@@ -334,7 +413,7 @@ class LinkedLines(ScrollablePage):
             heading.addWidget(copy)
             board = ReviewBoard(color, board_settings)
             self.boards.append(board)
-            column.addWidget(board, alignment=Qt.AlignHCenter)
+            column.addLayout(board.row)
             label = QLabel()
             self.labels.append(label)
             column.addWidget(scrolled_notes(label), 1)
@@ -372,7 +451,7 @@ class LinkedLines(ScrollablePage):
             point = path[index]
             self.fens[i] = point["fen"]
             move = chess.Move.from_uci(point["uci"]) if index else None
-            self.boards[i].show_position(chess.Board(point["fen"]), lastmove=move)
+            self.boards[i].show_position(chess.Board(point["fen"]), score=point["score"], lastmove=move)
             caption = f"{index}/{len(path) - 1}   ·   {point['san']}   ·   {score_text(point['score'])}"
             if index == len(path) - 1:
                 caption += "   ·   End"

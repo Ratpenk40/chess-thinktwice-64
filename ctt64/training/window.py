@@ -10,7 +10,7 @@ from PySide6.QtPrintSupport import QPrintPreviewDialog, QPrinter
 from PySide6.QtWidgets import (
     QApplication, QBoxLayout, QButtonGroup, QCheckBox, QComboBox, QFrame, QHBoxLayout,
     QLabel, QLineEdit, QMessageBox, QPushButton, QScrollArea, QSizePolicy, QSpinBox,
-    QVBoxLayout, QWidget,
+    QToolButton, QVBoxLayout, QWidget,
 )
 
 from ctt64.analysis.engine import EngineTask, options
@@ -21,7 +21,7 @@ from ctt64.library.sync import export_pgn, player_preferences, save_preferences
 from ctt64.ui.appearance import ASSETS, COMBO_STYLE, FullScreenSwitch
 from ctt64.ui.board_settings import BoardSettings, palette_button
 from ctt64.ui.board import MoveBoard
-from ctt64.ui.branches import BranchTree
+from ctt64.ui.branches import BranchBoardPane, BranchSplitter, BranchTree
 from .branches import branch_destination, draw_branches
 from .candidate import Candidate, add_button
 from .decision import blank, context, game_heading, load, play, position, save, submit_exam, validate
@@ -134,14 +134,15 @@ class Training(QWidget):
         frame.addWidget(header)
         self.panes = QHBoxLayout()
         frame.addLayout(self.panes, 1)
-        left = QVBoxLayout()
+        self.board_settings = board_settings or BoardSettings(db, self.player)
+        self.board = MoveBoard(self.current, self.board_settings.current)
+        self.board_pane = BranchBoardPane(self.board, 240, 0)
+        left = QVBoxLayout(self.board_pane)
+        left.setContentsMargins(0, 0, 0, 0)
         left.setSpacing(9)
-        self.panes.addLayout(left)
         matchup = QLabel(game_heading(db, attempt))
         matchup.setWordWrap(True)
         left.addWidget(matchup)
-        self.board_settings = board_settings or BoardSettings(db, self.player)
-        self.board = MoveBoard(self.current, self.board_settings.current)
         self.board_settings.changed.connect(self.board.set_style)
         self.board_settings.changed.connect(self.refresh_tree)
         self.board.played.connect(self.record_move)
@@ -167,9 +168,13 @@ class Training(QWidget):
         left.addLayout(self.review)
         left.addStretch()
 
-        right = self.answer_layout = QVBoxLayout()
+        answers = QWidget()
+        right = self.answer_layout = QVBoxLayout(answers)
+        right.setContentsMargins(0, 0, 0, 0)
         right.setSpacing(12)
-        self.panes.addLayout(right, 1)
+        self.columns = BranchSplitter(Qt.Horizontal, self.board_pane, answers, self.board_settings,
+                                      "training board", .4)
+        self.panes.addWidget(self.columns)
         title = QHBoxLayout()
         labels = QVBoxLayout()
         labels.setSpacing(3)
@@ -199,15 +204,25 @@ class Training(QWidget):
         right.addLayout(toolbar)
         self.tree = BranchTree(starting_position=True)
         self.tree.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Ignored)
-        self.tree.hide()
-        right.addWidget(self.tree, 2)
+        self.expand_all = QToolButton(text="Expand all", checkable=True, checked=True)
+        self.expand_all.setToolTip("Show replies under all candidates or just the active one")
+        self.expand_all.toggled.connect(self.refresh_tree)
+        self.tree.controls.insertWidget(0, self.expand_all)
+        self.branch_panel = QWidget()
+        panel = QVBoxLayout(self.branch_panel)
+        panel.setContentsMargins(0, 0, 0, 0)
+        panel.addLayout(self.tree.controls)
+        panel.addWidget(self.tree)
+        self.branch_panel.hide()
         self.editor = QScrollArea()
         self.editor.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Ignored)
         self.editor.setWidgetResizable(True)
         self.editor.setMinimumSize(294, 164)
         form = QWidget()
         self.editor.setWidget(form)
-        right.addWidget(self.editor, 1)
+        self.tree_editor = BranchSplitter(Qt.Vertical, self.branch_panel, self.editor, self.board_settings,
+                                          "training editor", .65)
+        right.addWidget(self.tree_editor, 1)
         self.rows = QVBoxLayout(form)
         self.rows.setContentsMargins(0, 0, 0, 0)
         self.rows.setSpacing(10)
@@ -288,7 +303,7 @@ class Training(QWidget):
                 previous.setEnabled(self.index > 0)
                 previous.clicked.connect(lambda: self.go_to(self.index - 1))
                 self.actions.addWidget(previous)
-                self.picker = QComboBox()
+                self.picker = QComboBox(answers)
                 self.picker.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
                 navigator = QHBoxLayout()
                 navigator.setSpacing(6)
@@ -342,18 +357,28 @@ class Training(QWidget):
 
     def resizeEvent(self, event):
         # Leave room for the clock and editor. Narrow windows scroll vertically.
-        narrow = self.width() < 640
         self.bar.setDirection(QBoxLayout.TopToBottom if self.width() < 700 else QBoxLayout.LeftToRight)
         margin = 12 if self.width() < 900 else 28
         self.answer_layout.setSpacing(7 if self.height() < 640 else 12)
-        self.panes.setSpacing(margin)
         self.panes.setContentsMargins(margin, 16, margin, 16)
-        self.panes.setDirection(QBoxLayout.TopToBottom if narrow else QBoxLayout.LeftToRight)
         self.resize_board()
         super().resizeEvent(event)
 
     def resize_board(self):
-        if self.width() < 640:
+        narrow = self.width() < 640
+        adjustable = self.branches.isChecked() and not narrow
+        self.columns.setOrientation(Qt.Vertical if narrow else Qt.Horizontal)
+        self.columns.handle(1).setEnabled(adjustable)
+        self.columns.setHandleWidth(16 if adjustable else self.panes.contentsMargins().left())
+        self.board_pane.setMaximumWidth(self.width())
+        self.board_pane.setMinimumSize(240, 0)
+        if adjustable:
+            self.board_pane.room = 165 if self.paper else 90
+            self.board_pane.setMinimumHeight(240 + self.board_pane.room)
+            self.columns.restore_split()
+            return
+        self.board_pane.room = 0
+        if narrow:
             side = max(240, min(380, self.width() - 36, self.height() - 180))
         else:
             target = max(440, int(self.width() * .51))
@@ -361,13 +386,17 @@ class Training(QWidget):
             if self.review.count():
                 room = 270
             side = max(240, min(720, target, self.width() - 360, self.height() - room))
+            self.board_pane.setFixedWidth(side)
         self.board.setFixedSize(side, side)
 
     def change_view(self, enabled):
         self.branches.setText("Written lines" if enabled else "Show as branches")
-        self.tree.setVisible(enabled)
+        self.branch_panel.setVisible(enabled)
+        self.editor.setMinimumHeight(80 if enabled else 164)
+        self.resize_board()
         self.refresh_tree()
         if enabled:
+            self.tree_editor.restore_split()
             self.tree.setFocus()
         else:
             self.active_card.move.setFocus()
@@ -398,7 +427,7 @@ class Training(QWidget):
             card.setVisible(not self.branches.isChecked() or card is self.active_card)
         if self.branches.isChecked():
             draw_branches(self.tree, self.current, self.cards, self.active_card, self.board.position,
-                          style=self.board.board_style)
+                          style=self.board.board_style, expand_all=self.expand_all.isChecked())
 
     def visit_branch(self, node, column):
         if self.recording:
@@ -730,7 +759,8 @@ class Training(QWidget):
         self.branches.blockSignals(True)
         self.branches.setChecked(False)
         self.branches.hide()
-        self.tree.hide()
+        self.branch_panel.hide()
+        self.resize_board()
         self.refresh_tree()
         self.heading.setText(f"Overview · {status.capitalize()} · Read-only summary")
         self.message.clear()
