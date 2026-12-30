@@ -1,6 +1,7 @@
 """Player statistics and trends across closed training sessions."""
 
 from bisect import bisect_right
+from collections import Counter
 from datetime import date
 
 from PySide6.QtCore import QPointF, QRectF, Qt, Signal
@@ -10,6 +11,7 @@ from PySide6.QtWidgets import QComboBox, QHBoxLayout, QLabel, QToolTip, QVBoxLay
 from ctt64.analysis.metrics import time_text
 from ctt64.analysis.review import add_row, table
 from ctt64.analysis.statistics import summarize
+from .time_classes import TimeClasses
 
 
 CP_MEASURES = ("loss", "change", "generation_loss", "ranking_loss")
@@ -57,6 +59,8 @@ def breakdowns(rows, key):
         label = value
         if value is None:
             label = "Undated" if key == "date" else "Unknown"
+        elif key == "time_class":
+            label = value.title()
         elif key == "seconds":
             label = ("Under 1 min", "1 to <5 min", "5 to <15 min", "15 min or more")[value]
         elif key == "prior":
@@ -160,17 +164,21 @@ class Trend(QWidget):
 
 
 class Statistics(QWidget):
-    def __init__(self):
+    def __init__(self, db):
         super().__init__()
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
+        self.speeds = TimeClasses(db, "statistics")
+        self.speeds.setToolTip("Counts include all attempts in closed sessions.")
+        self.speeds.changed.connect(self.apply_speeds)
+        layout.addWidget(self.speeds)
         filters = QHBoxLayout()
         self.metric = QComboBox(accessibleName="Measure")
         self.group = QComboBox(accessibleName="Break down by")
         for key, (label, _) in MEASURES.items():
             self.metric.addItem(label, key)
         for key, label in (("date", "Session date"), ("opening", "Opening"), ("phase", "Phase"),
-                           ("seconds", "Thinking time"), ("prior", "Prior encounters"),
+                           ("time_class", "Time control"), ("seconds", "Thinking time"), ("prior", "Prior encounters"),
                            ("sampling", "Sampling"), ("engine", "Engine settings"),
                            ("calculation", "Calculation mode")):
             self.group.addItem(label, key)
@@ -202,8 +210,15 @@ class Statistics(QWidget):
         layout.addWidget(self.table, 2)
         self.rows = []
 
-    def set_results(self, rows):
-        self.rows = rows
+    def set_results(self, rows, player):
+        self.all_rows = rows
+        self.speeds.load(player)
+        self.speeds.show_counts(Counter(row["time_class"] for row in rows))
+        self.apply_speeds()
+
+    def apply_speeds(self):
+        speeds = self.speeds.selected
+        self.rows = [row for row in self.all_rows if row["time_class"] in speeds]
         self.rebuild()
 
     def show_measure(self):
@@ -216,6 +231,11 @@ class Statistics(QWidget):
     def rebuild(self, selected=0):
         self.table.setRowCount(0)
         if not self.rows:
+            self.groups = []
+            self.hint.clear()
+            self.headline.setText("No attempts match the selected time controls.")
+            self.counts.clear()
+            self.trend.show_days([], self.metric.currentData(), None)
             return
         key = self.metric.currentData()
         hint = MEASURES[key][1]

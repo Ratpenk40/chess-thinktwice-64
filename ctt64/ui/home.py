@@ -446,7 +446,7 @@ class Home(QWidget):
         self.empty_stats = QLabel("Finish a session to see how your decisions change over time.")
         self.empty_stats.setWordWrap(True)
         stats.addWidget(self.empty_stats)
-        self.statistics = Statistics()
+        self.statistics = Statistics(db)
         stats.addWidget(self.statistics)
         self.pages.currentChanged.connect(self.change_page)
         self.player.currentTextChanged.connect(self.change_player)
@@ -757,7 +757,7 @@ class Home(QWidget):
         self.empty_stats.setVisible(not rows)
         self.statistics.setVisible(bool(rows))
         if self.pages.currentIndex() == self.STATISTICS:
-            self.statistics.set_results(rows)
+            self.statistics.set_results(rows, self.name)
         self.progress.setVisible(bool(rows))
         if rows:
             totals = summarize(rows)

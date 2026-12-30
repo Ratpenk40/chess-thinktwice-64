@@ -83,7 +83,7 @@ def statistics_rows(db, player: str) -> list[dict]:
             GROUP BY p.position_key, a.session_id
         )
         SELECT a.session_id, date(s.started), a.status, g.opening, p.phase, a.thinking_seconds,
-               r.data, coalesce(seen.prior, 0), s.settings, r.profile
+               r.data, coalesce(seen.prior, 0), s.settings, r.profile, g.time_class
         FROM timed_attempts a JOIN sessions s ON s.id=a.session_id
         JOIN games g ON g.id=a.game_id
         LEFT JOIN positions p ON p.game_id=a.game_id AND p.ply=a.ply
@@ -94,7 +94,7 @@ def statistics_rows(db, player: str) -> list[dict]:
         )
         ORDER BY a.id
     """, (player, player))
-    for session, date, status, opening, phase, seconds, data, prior, raw, profile in query:
+    for session, date, status, opening, phase, seconds, data, prior, raw, profile, speed in query:
         if not rows or rows[-1]["session"] != session:
             settings = saved_object(raw)
             try:
@@ -105,7 +105,7 @@ def statistics_rows(db, player: str) -> list[dict]:
             if "strict" in settings:
                 calculation = "Strict" if settings["strict"] else "Interactive"
         metrics, legal = report_metrics(data)
-        rows.append(dict(session=session, date=date, status=status, opening=opening,
+        rows.append(dict(session=session, date=date, status=status, opening=opening, time_class=speed,
                          phase=phase or "Unknown", seconds=seconds, prior=prior,
                          sampling=sampling, calculation=calculation, ranked=bool(settings.get("ranked")),
                          engine=engine_label(profile), metrics=metrics, legal=legal))

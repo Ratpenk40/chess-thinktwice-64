@@ -14,6 +14,26 @@ from unit_tests.test_sync import ALL, JAN, game
 
 
 class LibraryTests(unittest.TestCase):
+    def test_statistics_filter_is_independent_for_mixed_sessions(self):
+        app = QApplication.instance() or QApplication(["test", "-platform", "offscreen"])
+        import_pgn(self.db, '[TimeControl "180"]\n\n1. e4 e5 *', False)
+        import_pgn(self.db, '1. d4 d5 *', False)
+        attempt = start_session(self.db, [(1, 0), (2, 0)], "Untimed", 0, 0)
+        save(self.db, attempt, [dict(move="e4", final=True, reason="", lines=[])], 10, "submitted")
+        save(self.db, attempt + 1, [], 20, "skipped")
+        home = Home(self.db, ":memory:")
+        self.addCleanup(home.close)
+        home.navigation.button(home.STATISTICS).click()
+        stats = home.statistics
+        stats.group.setCurrentText("Time control")
+        self.assertEqual([label for label, rows in stats.groups], ["All", "Blitz", "Classical"])
+        stats.speeds.boxes["blitz"].click()
+        self.assertEqual([row["status"] for row in stats.rows], ["skipped"])
+        self.assertEqual(home.speeds.selected, ("rapid", "classical"))
+        stats.speeds.boxes["classical"].click()
+        self.assertEqual(stats.trend.days, [])
+        self.assertEqual(stats.table.rowCount(), 0)
+
     def test_games_browser_changes_the_same_selection(self):
         app = QApplication.instance() or QApplication(["test", "-platform", "offscreen"])
         import_pgn(self.db, '[TimeControl "180"]\n\n1. e4 e5 *', False)
